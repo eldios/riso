@@ -64,24 +64,6 @@ const PALETTE_FILES: &[&str] = &["colors.toml", "light.mode"];
 /// Directories whose images people look at rather than programs read.
 const PICTURE_DIRS: &[&str] = &["docs", "screenshots"];
 
-/// Limits a catalog places on what it will carry.
-#[derive(Debug, Clone)]
-pub struct Limits {
-    pub max_file_bytes: u64,
-    pub max_total_bytes: u64,
-    pub require_license: bool,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            max_file_bytes: 5 * 1024 * 1024,
-            max_total_bytes: 20 * 1024 * 1024,
-            require_license: true,
-        }
-    }
-}
-
 /// Something about a theme that a catalog should not accept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finding {
@@ -107,20 +89,13 @@ pub enum Finding {
     Symlink(PathBuf),
     NoPalette,
     NoLicense,
-    FileTooLarge {
-        path: PathBuf,
-        bytes: u64,
-    },
-    ThemeTooLarge {
-        bytes: u64,
-    },
 }
 
 impl Finding {
     /// Whether this alone should stop an install.
     ///
-    /// Size and licensing are catalog policy; the rest is the theme trying to
-    /// be a program.
+    /// Licensing is catalog policy; the rest is the theme trying to be a
+    /// program.
     pub fn is_fatal(&self) -> bool {
         matches!(
             self,
@@ -152,34 +127,21 @@ impl Finding {
             Self::Symlink(path) => format!("{}: is a symlink", path.display()),
             Self::NoPalette => "no colors.toml or alacritty.toml: this is not a theme".to_owned(),
             Self::NoLicense => "no LICENSE file".to_owned(),
-            Self::FileTooLarge { path, bytes } => {
-                format!(
-                    "{}: {bytes} bytes is over the per-file limit",
-                    path.display()
-                )
-            }
-            Self::ThemeTooLarge { bytes } => format!("{bytes} bytes is over the theme limit"),
         }
     }
 }
 
 /// Inspect a theme directory.
-pub fn validate(theme_dir: &Path, limits: &Limits) -> Result<Vec<Finding>, IoError> {
+pub fn validate(theme_dir: &Path) -> Result<Vec<Finding>, IoError> {
     let mut findings = Vec::new();
 
     if !theme_dir.join("colors.toml").is_file() {
         findings.push(Finding::NoPalette);
     }
-    if limits.require_license && !has_license(theme_dir)? {
+    if !has_license(theme_dir)? {
         findings.push(Finding::NoLicense);
     }
-
-    let mut total = 0u64;
-    walk(theme_dir, theme_dir, limits, &mut total, &mut findings)?;
-
-    if total > limits.max_total_bytes {
-        findings.push(Finding::ThemeTooLarge { bytes: total });
-    }
+    walk(theme_dir, theme_dir, &mut findings)?;
     Ok(findings)
 }
 
@@ -192,13 +154,7 @@ fn has_license(dir: &Path) -> Result<bool, IoError> {
     }))
 }
 
-fn walk(
-    root: &Path,
-    dir: &Path,
-    limits: &Limits,
-    total: &mut u64,
-    findings: &mut Vec<Finding>,
-) -> Result<(), IoError> {
+fn walk(root: &Path, dir: &Path, findings: &mut Vec<Finding>) -> Result<(), IoError> {
     let entries = std::fs::read_dir(dir).map_err(|e| IoError::Read(dir.into(), e))?;
     let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
     paths.sort();
@@ -215,17 +171,10 @@ fn walk(
             continue;
         }
         if metadata.is_dir() {
-            walk(root, &path, limits, total, findings)?;
+            walk(root, &path, findings)?;
             continue;
         }
 
-        *total += metadata.len();
-        if metadata.len() > limits.max_file_bytes {
-            findings.push(Finding::FileTooLarge {
-                path: relative(root, &path),
-                bytes: metadata.len(),
-            });
-        }
         if is_runnable(&metadata) {
             findings.push(Finding::Runnable(relative(root, &path)));
         }
@@ -415,7 +364,7 @@ mod tests {
     }
 
     fn findings(path: &Path) -> Vec<Finding> {
-        validate(path, &Limits::default()).expect("validate")
+        validate(path).expect("validate")
     }
 
     /// What the line scan found, leaving aside the files flagged whole.
@@ -792,19 +741,19 @@ mod tests {
     }
 
     #[test]
-    fn reports_a_file_over_the_limit() {
+    fn size_alone_is_no_finding() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = theme(dir.path());
-        std::fs::write(path.join("huge.png"), vec![0u8; 2048]).expect("write");
+        let loops = path.join("backgrounds/loops");
+        std::fs::create_dir_all(&loops).expect("mkdir");
+        // Sparse files: large on paper, next to nothing on disk.
+        for (name, mib) in [("backgrounds/1.png", 24), ("backgrounds/loops/1.mp4", 6)] {
+            std::fs::File::create(path.join(name))
+                .and_then(|file| file.set_len(mib * 1024 * 1024))
+                .expect("sparse file");
+        }
 
-        let limits = Limits {
-            max_file_bytes: 1024,
-            ..Default::default()
-        };
-        let found = validate(&path, &limits).expect("validate");
-        assert!(found
-            .iter()
-            .any(|f| matches!(f, Finding::FileTooLarge { .. })));
+        assert_eq!(findings(&path), []);
     }
 
     #[test]

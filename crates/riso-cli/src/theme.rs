@@ -315,7 +315,7 @@ fn resolve_source(source: &str, index_url: &str) -> Result<(String, Option<Strin
 
 /// Fatal findings, each reported, in a theme that just arrived.
 fn fatal_findings(path: &Path, name: &str, quiet: bool) -> Result<usize, String> {
-    let findings = validate::validate(path, &Default::default()).map_err(|e| e.to_string())?;
+    let findings = validate::validate(path).map_err(|e| e.to_string())?;
     let fatal: Vec<_> = findings.iter().filter(|f| f.is_fatal()).collect();
     if !quiet {
         for finding in &fatal {
@@ -355,7 +355,7 @@ fn install(
     // The same gate the catalog runs, because this theme may never have
     // passed through one: a clone straight from a git URL is exactly the
     // case the client-side check exists for. Only the findings that make
-    // a theme unsafe matter here; catalog policy (license, size) belongs
+    // a theme unsafe matter here; catalog policy (the licence) belongs
     // to `theme validate` and the CI that runs it.
     let fatal = fatal_findings(&path, &name, false)?;
     if fatal > 0 && !trust {
@@ -513,7 +513,7 @@ fn recheck(
     voice: &Voice,
     tally: &mut Tally,
 ) -> Result<serde_json::Value, String> {
-    let findings = validate::validate(path, &Default::default()).map_err(|e| e.to_string())?;
+    let findings = validate::validate(path).map_err(|e| e.to_string())?;
     let fatal: Vec<String> = findings
         .iter()
         .filter(|f| f.is_fatal())
@@ -601,7 +601,7 @@ fn update(
 }
 
 fn run_validate(path: &Path, warn_only: bool, output: OutputFormat) -> Result<(), String> {
-    let findings = validate::validate(path, &Default::default()).map_err(|e| e.to_string())?;
+    let findings = validate::validate(path).map_err(|e| e.to_string())?;
     let fatal = findings.iter().filter(|f| f.is_fatal()).count();
     let report = serde_json::json!({
         "path": path,
