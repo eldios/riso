@@ -192,11 +192,14 @@ command to run on every change; it gets the file as `$1`. With
 compositor (Hyprland, Sway, niri):
 
 ```bash
-riso config set background-command 'pkill -x mpvpaper; mpvpaper -f -o "no-audio loop" ALL "$1"'
+riso config set background-command "pkill -f '^[^ ]*mpvpaper '; mpvpaper -f -o 'no-audio loop' ALL \"\$1\""
 riso config set background-command-videos true
 ```
 
-The second line declares that the command plays videos, which makes
+`pkill -f` stops the previous player by its command line: the process
+name does not work where `mpvpaper` is a wrapper script, as on NixOS,
+and the pattern only matches a command that starts with `mpvpaper`, so
+the shell running the recipe is spared. The second line declares that the command plays videos, which makes
 `mp4`, `m4v`, `mov`, `webm`, `mkv` and `avi` files wallpapers on that
 desktop too. riso does not ship or depend on any player.
 

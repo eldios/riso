@@ -147,7 +147,15 @@ for whatever draws the wallpaper; an empty value removes it) and
 (set it to
 .B true
 when that command plays videos, which makes them wallpapers on any
-desktop). Everything situational stays a flag.
+desktop). For example, with
+.BR mpvpaper (1):
+.RS
+.nf
+riso config set background\-command "pkill \-f '^[^ ]*mpvpaper '; mpvpaper \-f \-o 'no\-audio loop' ALL \e"\e$1\e""
+riso config set background\-command\-videos true
+.fi
+.RE
+Everything situational stays a flag.
 .B config check
 inspects the system instead of the file: the tools riso calls, the
 desktop it recognized, the themes and catalog it can reach, and for
