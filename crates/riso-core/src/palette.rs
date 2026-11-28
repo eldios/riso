@@ -196,6 +196,9 @@ impl Palette {
         for (ansi, semantic) in ANSI_FROM_SEMANTIC {
             self.fill_from(ansi, semantic);
         }
+        // After the ANSI back-fill, so a theme that states only `blue` still
+        // gets an accent.
+        self.fill_from("accent", "color4");
 
         // Publish canonical values back under their legacy spellings, so a
         // template written against either name resolves.
@@ -459,6 +462,21 @@ mod tests {
         let (palette, _) = Palette::parse("background = \"#000000\"\n");
         let (palette, _) = palette.resolve(true);
         assert_eq!(palette.get("mode").as_deref(), Some("light"));
+    }
+
+    #[test]
+    fn accent_falls_back_to_color4_then_to_blue() {
+        let ansi = resolved("color0 = \"#1a1b26\"\ncolor4 = \"#7aa2f7\"\ncolor7 = \"#a9b1d6\"\n");
+        assert_eq!(ansi.get("accent").as_deref(), Some("#7aa2f7"));
+
+        let semantic = resolved("background = \"#1a1b26\"\nblue = \"#3d59a1\"\n");
+        assert_eq!(semantic.get("accent").as_deref(), Some("#3d59a1"));
+    }
+
+    #[test]
+    fn a_stated_accent_is_kept() {
+        let palette = resolved("accent = \"#ff9e64\"\ncolor4 = \"#7aa2f7\"\n");
+        assert_eq!(palette.get("accent").as_deref(), Some("#ff9e64"));
     }
 
     #[test]
