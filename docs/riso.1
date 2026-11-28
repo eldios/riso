@@ -97,7 +97,10 @@ to its image.
 .B "backgrounds next"
 Advance to the current theme's next wallpaper. A theme applied for the first
 time settles on its first image; this is the command that moves through the
-rest, since applying is also what a shell switch does to retint.
+rest, since applying is also what a shell switch does to retint. On Omarchy,
+which plays them, videos
+.RI ( mp4 ", " m4v ", " mov ", " webm ", " mkv ", " avi )
+are wallpapers too; elsewhere only images are.
 .TP
 .BI "backgrounds mode " [mode]
 Set or print how the wallpaper is scaled
@@ -245,7 +248,10 @@ themes are looked up on a search path, weakest first:
 Omarchy's theme directories when that desktop is present
 (unless the
 .B omarchy\-themes
-option says otherwise),
+option says otherwise), including the packaged backgrounds under
+.B OMARCHY_PACKAGED_THEMES_PATH
+.RI ( /usr/share/omarchy/themes
+by default),
 the directories named by
 .BR RISO_THEMES ,
 .IR $XDG_DATA_HOME/riso/themes ,
@@ -316,6 +322,12 @@ Colon-separated list of extra theme directories. This is how a distribution or
 a session points
 .B riso
 at the themes it ships.
+.TP
+.B OMARCHY_PACKAGED_THEMES_PATH
+Where Omarchy's packages install theme backgrounds, read on an Omarchy
+session;
+.I /usr/share/omarchy/themes
+when unset.
 .SH FILES
 .TP
 .I ~/.config/riso/config.toml

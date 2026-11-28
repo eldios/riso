@@ -250,9 +250,9 @@ target = "~/.config/zed/themes/riso.json"
 
 `riso` also reads themes written for
 [Omarchy](https://github.com/basecamp/omarchy) and renders them
-identically: the conformance suite resolves every palette that project
-publishes byte for byte against its pipeline. A theme written for
-either works on both. See [NOTICE](NOTICE).
+identically: `just conformance` renders every theme that project ships
+with both pipelines and compares the output byte for byte. A theme
+written for either works on both. See [NOTICE](NOTICE).
 
 ## Develop
 
