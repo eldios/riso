@@ -2,9 +2,9 @@
 //!
 //! A gradient is whitespace-separated colors plus an optional `<n>deg` angle.
 //! Each consumer needs a different spelling of the same value, which is why
-//! there are three renderers rather than one.
+//! there are four renderers rather than one.
 
-use crate::color::to_shell_hex;
+use crate::color::{to_hyprlang, to_shell_hex};
 use crate::palette::Palette;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -86,6 +86,26 @@ pub fn hypr(palette: &Palette, reference: &str, fallback: &str) -> String {
             format!("{{ colors = {{ {colors} }}{angle} }}")
         }
     }
+}
+
+/// Hyprland's hyprlang config: the colors in its own spelling, then the angle.
+pub fn hyprlang(palette: &Palette, reference: &str, fallback: &str) -> String {
+    let spec = resolve_ref(palette, reference, fallback);
+    let gradient = parse(palette, &spec);
+
+    if gradient.colors.is_empty() {
+        return spec;
+    }
+    let mut out = gradient
+        .colors
+        .iter()
+        .map(|color| to_hyprlang(color))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(angle) = gradient.angle {
+        out.push_str(&format!(" {angle}deg"));
+    }
+    out
 }
 
 /// The shell's own spelling: the spec, normalized.
@@ -173,6 +193,19 @@ mod tests {
         assert_eq!(
             hypr(&palette(), "fancy", ""),
             "{ colors = { \"rgba(33ccffee)\", \"rgba(00ff99ee)\" }, angle = 45 }"
+        );
+    }
+
+    #[test]
+    fn renders_hyprlang_gradients_as_colors_then_angle() {
+        assert_eq!(
+            hyprlang(&palette(), "fancy", ""),
+            "rgba(33ccffee) rgba(00ff99ee) 45deg"
+        );
+        assert_eq!(hyprlang(&palette(), "accent", ""), "rgb(7aa2f7)");
+        assert_eq!(
+            hyprlang(&palette(), "missing", "rgba(595959aa)"),
+            "rgba(595959aa)"
         );
     }
 

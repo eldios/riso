@@ -1,5 +1,5 @@
 //! `riso config apps`: provenance rows, including both Hyprland config
-//! spellings when the theme carries the hyprlang one.
+//! spellings.
 
 use crate::common::{err, out, Sandbox};
 
@@ -14,7 +14,7 @@ fn without_a_theme_only_builtins_show() {
 }
 
 #[test]
-fn both_hyprland_spellings_show_and_neither_claims_an_override() {
+fn both_hyprland_spellings_show_and_the_theme_one_overrides_its_template() {
     let sb = Sandbox::new();
     let dir = sb.theme("tokyo-night");
     std::fs::write(dir.join("hyprland.conf"), "# theme borders\n").expect("write");
@@ -35,11 +35,24 @@ fn both_hyprland_spellings_show_and_neither_claims_an_override() {
         .filter(|l| l.starts_with("hyprland "))
         .collect();
     assert_eq!(hyprland.len(), 2, "stdout: {text}");
-    assert!(text.contains("hyprland.conf"));
-    assert!(text.contains("hyprland.lua"));
     for line in hyprland {
-        assert!(!line.contains("overrides"), "line: {line}");
+        let overrides = line.contains("overrides a template");
+        assert_eq!(overrides, line.ends_with("hyprland.conf"), "line: {line}");
     }
+}
+
+#[test]
+fn hyprland_conf_is_built_in() {
+    let sb = Sandbox::new();
+    let run = sb.riso(&["config", "apps"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(
+        out(&run).lines().any(|l| l.starts_with("hyprland ")
+            && l.contains("riso built-in")
+            && l.ends_with("hyprland.conf")),
+        "stdout: {}",
+        out(&run)
+    );
 }
 
 #[test]
