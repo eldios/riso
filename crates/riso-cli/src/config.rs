@@ -142,6 +142,14 @@ fn list(output: OutputFormat) -> Result<(), String> {
     if !emit(output, &config)? {
         println!("omarchy-themes = {}", config.omarchy_themes);
         println!("output = {}", config.output);
+        println!(
+            "background-command = {}",
+            config.background_command.as_deref().unwrap_or("")
+        );
+        println!(
+            "background-command-videos = {}",
+            config.background_command_videos
+        );
     }
     Ok(())
 }
@@ -151,6 +159,8 @@ fn get(key: &str, output: OutputFormat) -> Result<(), String> {
     let value = match key {
         "omarchy-themes" => config.omarchy_themes.to_string(),
         "output" => config.output,
+        "background-command" => config.background_command.unwrap_or_default(),
+        "background-command-videos" => config.background_command_videos.to_string(),
         other => return Err(unknown(other)),
     };
     if !emit(output, &serde_json::json!({ key: value }))? {
@@ -171,6 +181,15 @@ fn set(key: &str, value: String, output: OutputFormat) -> Result<(), String> {
             <OutputFormat as clap::ValueEnum>::from_str(&value, true)
                 .map_err(|_| format!("output takes human, json or yaml, not {value:?}"))?;
             config.output = value.to_lowercase();
+        }
+        // An empty value removes the command.
+        "background-command" => {
+            config.background_command = Some(value).filter(|v| !v.trim().is_empty());
+        }
+        "background-command-videos" => {
+            config.background_command_videos = value.parse().map_err(|_| {
+                format!("background-command-videos takes true or false, not {value:?}")
+            })?;
         }
         other => return Err(unknown(other)),
     }

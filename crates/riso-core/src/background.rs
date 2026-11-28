@@ -6,7 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::config::Config;
 use crate::error::IoError;
+use crate::reload::{Executor, ReloadError};
 
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "webp"];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "webm", "mkv", "avi"];
@@ -22,6 +24,15 @@ pub enum Media {
 }
 
 impl Media {
+    /// What the session can show, once a painter of the user's own is
+    /// counted alongside the desktop.
+    pub fn with(self, painter: Option<&Painter>) -> Self {
+        match painter {
+            Some(painter) if painter.videos => Self::ImagesAndVideos,
+            _ => self,
+        }
+    }
+
     /// Whether `path` is a file of a kind this allows.
     pub fn accepts(self, path: &Path) -> bool {
         has_extension(path, IMAGE_EXTENSIONS) || (self == Self::ImagesAndVideos && is_video(path))
@@ -30,6 +41,45 @@ impl Media {
 
 /// Directory under the state tree holding one file per theme.
 const CHOICES_DIR: &str = "backgrounds";
+
+/// A command of the user's own that draws the wallpaper, from
+/// `background-command` in the configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Painter {
+    pub command: String,
+    /// Whether the command plays videos as well as images.
+    pub videos: bool,
+}
+
+impl Painter {
+    /// The configured painter, when there is one.
+    pub fn from_config(config: &Config) -> Option<Self> {
+        config
+            .background_command
+            .as_ref()
+            .filter(|command| !command.trim().is_empty())
+            .map(|command| Self {
+                command: command.clone(),
+                videos: config.background_command_videos,
+            })
+    }
+
+    /// Hand `file` to the command.
+    ///
+    /// The path is passed as `$1`, never spliced into the command text, so
+    /// no file name can change what the shell runs.
+    pub fn paint(&self, exec: &dyn Executor, file: &Path) -> Result<(), ReloadError> {
+        exec.run(
+            "sh",
+            &[
+                "-c".to_owned(),
+                self.command.clone(),
+                "riso".to_owned(),
+                file.to_string_lossy().into_owned(),
+            ],
+        )
+    }
+}
 
 /// Wallpapers available for a theme, sorted, from every directory that has
 /// any.
@@ -166,6 +216,51 @@ mod tests {
     fn a_missing_directory_contributes_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(candidates(&[dir.path().join("absent")], Media::Images).is_empty());
+    }
+
+    fn painter(command: &str, videos: bool) -> Option<Painter> {
+        Painter::from_config(&Config {
+            background_command: Some(command.to_owned()),
+            background_command_videos: videos,
+            ..Config::default()
+        })
+    }
+
+    #[test]
+    fn a_painter_that_plays_videos_makes_them_wallpapers_anywhere() {
+        assert_eq!(
+            Media::Images.with(painter("player \"$1\"", true).as_ref()),
+            Media::ImagesAndVideos
+        );
+        assert_eq!(
+            Media::Images.with(painter("viewer \"$1\"", false).as_ref()),
+            Media::Images
+        );
+        assert_eq!(Media::Images.with(None), Media::Images);
+        assert_eq!(
+            Media::ImagesAndVideos.with(painter("viewer \"$1\"", false).as_ref()),
+            Media::ImagesAndVideos,
+            "a still-only painter takes nothing from a desktop that plays videos"
+        );
+    }
+
+    #[test]
+    fn no_command_or_a_blank_one_is_no_painter() {
+        assert_eq!(Painter::from_config(&Config::default()), None);
+        assert_eq!(painter("  ", true), None);
+    }
+
+    #[test]
+    fn runs_the_command_through_sh_with_the_file_last() {
+        let recorder = crate::reload::RecordingExecutor::default();
+        painter("player \"$1\"", true)
+            .expect("painter")
+            .paint(&recorder, Path::new("/b/a; rm -rf ~.mp4"))
+            .expect("paint");
+        assert_eq!(
+            recorder.calls(),
+            ["sh -c player \"$1\" riso /b/a; rm -rf ~.mp4"]
+        );
     }
 
     #[test]

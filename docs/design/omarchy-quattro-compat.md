@@ -132,7 +132,8 @@ after rendering, each step best effort:
   (`/usr/share/omarchy/themes` by default), which matters when
   `OMARCHY_PATH` is a checkout; the theme's own files win
 - `mp4`, `m4v`, `mov`, `webm`, `mkv` and `avi` backgrounds are candidates,
-  because Omarchy plays them; on any other desktop only images are
+  because Omarchy plays them; on any other desktop only images are, unless
+  the configured `background-command` declares it plays videos
 - the shell is handed the palette and the background over IPC
 - the `omarchy-theme-set-*` and `omarchy-restart-*` retint steps run in
   upstream's order, then `omarchy-hook theme-set <theme>`

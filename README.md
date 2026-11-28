@@ -183,6 +183,23 @@ set`, `backgrounds` also answers to `b`) and every command takes
 prose. `riso(1)` has the options; the handful worth keeping live in
 `~/.config/riso/config.toml`, managed by `riso config`.
 
+## Video wallpapers
+
+riso keeps `current/background` pointing at the wallpaper and tells
+whatever draws it. Omarchy plays videos itself. Anywhere else, name a
+command to run on every change; it gets the file as `$1`. With
+[mpvpaper](https://github.com/GhostNaN/mpvpaper) on a wlroots
+compositor (Hyprland, Sway, niri):
+
+```bash
+riso config set background-command 'pkill -x mpvpaper; mpvpaper -f -o "no-audio loop" ALL "$1"'
+riso config set background-command-videos true
+```
+
+The second line declares that the command plays videos, which makes
+`mp4`, `m4v`, `mov`, `webm`, `mkv` and `avi` files wallpapers on that
+desktop too. riso does not ship or depend on any player.
+
 ## How a theme is put together
 
 Four layers decide any given file, strongest first:

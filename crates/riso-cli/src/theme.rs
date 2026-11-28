@@ -11,7 +11,8 @@ use riso_core::validate;
 use crate::cli::ThemeAction;
 use crate::output::{emit, report_warnings, OutputFormat};
 use crate::paths::{
-    home_dir, omarchy_path, omarchy_shell_config, state_or_default, user_plugin_dir, user_theme_dir,
+    home_dir, omarchy_path, omarchy_shell_config, painter, state_or_default, user_plugin_dir,
+    user_theme_dir,
 };
 use crate::{data, gui, tui};
 
@@ -192,6 +193,7 @@ fn build_request(name: String, options: SetOptions) -> Result<Request, String> {
         desktop: resolve_desktop(options.desktop)?,
         shell_config: omarchy_shell_config(),
         skip_reload: options.no_reload,
+        painter: painter(),
     })
 }
 

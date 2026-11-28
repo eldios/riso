@@ -100,7 +100,11 @@ time settles on its first image; this is the command that moves through the
 rest, since applying is also what a shell switch does to retint. On Omarchy,
 which plays them, videos
 .RI ( mp4 ", " m4v ", " mov ", " webm ", " mkv ", " avi )
-are wallpapers too; elsewhere only images are.
+are wallpapers too; elsewhere only images are, unless
+.B background\-command\-videos
+declares that the configured
+.B background\-command
+plays them.
 .TP
 .BI "backgrounds mode " [mode]
 Set or print how the wallpaper is scaled
@@ -134,8 +138,16 @@ is not given) and
 .B omarchy\-themes
 (set it to
 .B false
-to keep Omarchy's theme directories out of the search path). Everything
-situational stays a flag.
+to keep Omarchy's theme directories out of the search path),
+.B background\-command
+(a shell command run on every wallpaper change with the file as
+.IR $1 ,
+for whatever draws the wallpaper; an empty value removes it) and
+.B background\-command\-videos
+(set it to
+.B true
+when that command plays videos, which makes them wallpapers on any
+desktop). Everything situational stays a flag.
 .B config check
 inspects the system instead of the file: the tools riso calls, the
 desktop it recognized, the themes and catalog it can reach, and for

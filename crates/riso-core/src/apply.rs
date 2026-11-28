@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::background::{self, Media};
+use crate::background::{self, Media, Painter};
 use crate::desktop::{Desktop, Payload};
 use crate::error::IoError;
 use crate::names::{locate, normalize_name, resolve_name};
@@ -107,6 +107,8 @@ pub struct Request {
     pub shell_config: Option<PathBuf>,
     /// Skip telling the running desktop about the change.
     pub skip_reload: bool,
+    /// The user's own wallpaper command, run alongside the desktop's.
+    pub painter: Option<Painter>,
 }
 
 #[derive(Debug, Default)]
@@ -187,6 +189,9 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
             let _ = request
                 .desktop
                 .set_background(exec, image, request.shell_config.as_deref());
+            if let Some(painter) = &request.painter {
+                let _ = painter.paint(exec, image);
+            }
         }
         request.desktop.post_apply(exec, &name);
     }
@@ -255,7 +260,7 @@ fn set_background(
         .collect();
     dirs.push(target.join(BACKGROUNDS_DIR));
 
-    let media = request.desktop.media();
+    let media = request.desktop.media().with(request.painter.as_ref());
     let images = background::candidates(&dirs, media);
     let link_path = current.join(BACKGROUND_LINK);
 
@@ -508,6 +513,7 @@ mod tests {
             desktop: Desktop::Omarchy,
             shell_config: None,
             skip_reload: false,
+            painter: None,
         }
     }
 
@@ -652,6 +658,30 @@ mod tests {
         request.desktop = Desktop::Omarchy;
         let applied = apply(&request, &RecordingExecutor::default()).expect("apply");
         assert_eq!(applied.background, Some(video), "the video was forgotten");
+    }
+
+    #[test]
+    fn a_painter_that_plays_videos_gets_them_on_any_desktop() {
+        let f = fixture();
+        write(&f.system.join("tokyo-night/backgrounds/1-loop.mp4"), "mp4");
+        let mut request = request(&f, "tokyo-night");
+        request.desktop = Desktop::Hyprland;
+        request.painter = Some(Painter {
+            command: "player \"$1\"".to_owned(),
+            videos: true,
+        });
+        let recorder = RecordingExecutor::default();
+
+        let applied = apply(&request, &recorder).expect("apply");
+
+        let video = f.state.join("current/theme/backgrounds/1-loop.mp4");
+        assert_eq!(applied.background.as_ref(), Some(&video));
+        let painted = format!("sh -c player \"$1\" riso {}", video.display());
+        assert!(
+            recorder.calls().contains(&painted),
+            "the painter was not run: {:?}",
+            recorder.calls()
+        );
     }
 
     #[test]
