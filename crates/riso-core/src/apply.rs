@@ -651,6 +651,12 @@ mod tests {
             &packaged.join("tokyo-night/backgrounds/2-dawn.png"),
             "packaged",
         );
+        for nested in ["loops", "intros"] {
+            write(
+                &packaged.join(format!("tokyo-night/backgrounds/{nested}/2-dawn.mp4")),
+                "packaged",
+            );
+        }
         write(&f.system.join("tokyo-night/backgrounds/1-night.png"), "own");
         let mut request = request(&f, "tokyo-night");
         request.theme_dirs.insert(0, packaged);
@@ -660,6 +666,8 @@ mod tests {
         let backgrounds = f.state.join("current/theme/backgrounds");
         assert_eq!(applied.background, Some(backgrounds.join("1-night.png")));
         assert!(backgrounds.join("2-dawn.png").is_file());
+        assert!(backgrounds.join("loops/2-dawn.mp4").is_file());
+        assert!(backgrounds.join("intros/2-dawn.mp4").is_file());
         assert_eq!(
             std::fs::read_to_string(backgrounds.join("1-night.png")).expect("read"),
             "own"

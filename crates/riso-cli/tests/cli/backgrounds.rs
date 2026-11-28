@@ -120,6 +120,55 @@ fn a_configured_command_draws_every_change_and_unlocks_videos() {
 }
 
 #[test]
+fn a_command_that_plays_videos_gets_the_loop_while_the_image_stays_chosen() {
+    let sb = Sandbox::new();
+    sb.real_bin("sh");
+    for (key, value) in [
+        ("background-command", r#"printf %s "$1" > "$HOME/painted""#),
+        ("background-command-videos", "true"),
+    ] {
+        let run = sb.riso(&["config", "set", key, value]);
+        assert!(run.status.success(), "stderr: {}", err(&run));
+    }
+    let dir = sb.theme("tokyo-night").join("backgrounds");
+    std::fs::create_dir_all(dir.join("loops")).expect("mkdir");
+    std::fs::write(dir.join("1.png"), b"png").expect("write");
+    std::fs::write(dir.join("loops/1.mp4"), b"mp4").expect("write");
+    let painted = || std::fs::read_to_string(sb.home().join("painted")).expect("painted");
+    let shown = |sb: &Sandbox| {
+        let run = sb.riso(&["backgrounds", "get"]);
+        assert!(run.status.success(), "stderr: {}", err(&run));
+        out(&run).lines().next().unwrap_or_default().to_owned()
+    };
+
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/loops/1.mp4"), "{}", painted());
+    assert!(shown(&sb).ends_with("/1.png"), "{}", shown(&sb));
+
+    std::fs::remove_file(sb.home().join("painted")).expect("rm");
+    let image = sb.state().join("current/theme/backgrounds/1.png");
+    let run = sb.riso(&["backgrounds", "set", image.to_str().expect("utf8")]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/loops/1.mp4"), "{}", painted());
+    assert!(shown(&sb).ends_with("/1.png"), "{}", shown(&sb));
+    let remembered =
+        std::fs::read_to_string(sb.state().join("backgrounds/tokyo-night")).expect("memory");
+    assert!(remembered.trim().ends_with("/1.png"), "{remembered}");
+
+    let run = sb.riso(&["backgrounds", "next"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/loops/1.mp4"), "{}", painted());
+    assert!(shown(&sb).ends_with("/1.png"), "{}", shown(&sb));
+
+    let run = sb.riso(&["config", "set", "background-command-videos", "false"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let run = sb.riso(&["backgrounds", "next"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1.png"), "{}", painted());
+}
+
+#[test]
 fn a_failing_background_command_is_reported_with_its_status() {
     let sb = Sandbox::new();
     sb.real_bin("sh");

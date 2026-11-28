@@ -67,12 +67,15 @@ impl Painter {
             })
     }
 
-    /// Hand `file` to the command.
+    /// Hand the command `image`, or its loop when the command plays videos
+    /// and the image has one.
     ///
     /// The path is passed as `$1`, never spliced into the command text, so
     /// no file name can change what the shell runs. A non-zero exit is an
     /// error that names the option, not the shell running it.
-    pub fn paint(&self, exec: &dyn Executor, file: &Path) -> Result<(), ReloadError> {
+    pub fn paint(&self, exec: &dyn Executor, image: &Path) -> Result<(), ReloadError> {
+        let looped = self.videos.then(|| loop_for(image)).flatten();
+        let file = looped.as_deref().unwrap_or(image);
         exec.run_checked(
             "sh",
             &[
@@ -102,6 +105,25 @@ pub fn candidates(dirs: &[PathBuf], media: Media) -> Vec<PathBuf> {
         .collect();
     found.sort();
     found
+}
+
+/// Directory beside a theme's images holding the video that plays in each
+/// image's place, under the image's own name.
+const LOOPS_DIR: &str = "loops";
+
+/// The loop for `image`: a video in the `loops/` directory beside it with
+/// the same name. The first in sorted order when several extensions exist.
+pub fn loop_for(image: &Path) -> Option<PathBuf> {
+    let stem = image.file_stem()?;
+    let dir = image.parent()?.join(LOOPS_DIR);
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.file_stem() == Some(stem) && is_video(path) && path.is_file())
+        .collect();
+    found.sort();
+    found.into_iter().next()
 }
 
 /// Whether `path` names a video by its extension.
@@ -269,6 +291,45 @@ mod tests {
             recorder.calls(),
             ["sh -c player \"$1\" riso /b/a; rm -rf ~.mp4"]
         );
+    }
+
+    #[test]
+    fn finds_the_loop_named_after_an_image_beside_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let image = dir.path().join("1-road.png");
+        touch(&image);
+        touch(&dir.path().join("loops/1-road.mp4"));
+        touch(&dir.path().join("loops/1-road.txt"));
+        touch(&dir.path().join("loops/1-road-night.mp4"));
+        touch(&dir.path().join("intros/1-road.mp4"));
+
+        assert_eq!(loop_for(&image), Some(dir.path().join("loops/1-road.mp4")));
+        assert_eq!(loop_for(&dir.path().join("loops/1-road.mp4")), None);
+
+        let lone = dir.path().join("2-lone.png");
+        touch(&lone);
+        assert_eq!(loop_for(&lone), None);
+    }
+
+    #[test]
+    fn hands_the_loop_only_to_a_command_that_plays_videos() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let image = dir.path().join("1-road.png");
+        touch(&image);
+        let video = dir.path().join("loops/1-road.webm");
+        touch(&video);
+
+        for (videos, expected) in [(true, &video), (false, &image)] {
+            let recorder = crate::reload::RecordingExecutor::default();
+            painter("player \"$1\"", videos)
+                .expect("painter")
+                .paint(&recorder, &image)
+                .expect("paint");
+            assert_eq!(
+                recorder.calls(),
+                [format!("sh -c player \"$1\" riso {}", expected.display())]
+            );
+        }
     }
 
     #[test]

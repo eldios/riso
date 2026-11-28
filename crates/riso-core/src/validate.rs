@@ -697,6 +697,27 @@ mod tests {
     }
 
     #[test]
+    fn loop_and_intro_videos_need_no_trust() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        for name in [
+            "backgrounds/1.png",
+            "backgrounds/loops/1.mp4",
+            "backgrounds/intros/1.webm",
+            "backgrounds/loops/run.sh",
+        ] {
+            let file = path.join(name);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+            std::fs::write(file, "x").expect("write");
+        }
+
+        assert_eq!(
+            not_allowed(&path),
+            [PathBuf::from("backgrounds/loops/run.sh")]
+        );
+    }
+
+    #[test]
     fn media_is_allowed_only_where_a_theme_keeps_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = theme(dir.path());
