@@ -270,6 +270,14 @@ Where the generated theme lives. Defaults to
 or
 .IR ~/.local/state/riso .
 .TP
+.BI \-\-catalog " URL"
+Catalog index to read themes from, for every command that reads the
+catalog:
+.BR "theme install" " (including " \-\-gui " and " \-\-tui ),
+.BR "theme update" " and " "config check" .
+Defaults to
+.IR https://catalog.riso.re/index.json .
+.TP
 .BI \-\-desktop " NAME"
 One of
 .BR omarchy ", " hyprland ", " sway ", " niri ", " none .

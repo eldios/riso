@@ -40,6 +40,10 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Config { action } => config::run(action, output),
         Command::Restore { state, path } => restore::restore(state, path, output),
         Command::Uninstall { state, yes } => restore::uninstall(state, yes, output),
-        Command::CarouselData { what, current } => data::run(&what, current),
+        Command::CarouselData {
+            what,
+            current,
+            catalog,
+        } => data::run(&what, current, &catalog.url),
     }
 }

@@ -248,8 +248,9 @@ Lua configs such as `hyprland.lua` or `neovim.lua`, the terminal
 configs `alacritty.toml`, `kitty.conf`, `ghostty.conf` and `foot.ini`,
 `vscode.json`, which names an editor extension for Omarchy to install,
 or templates that render them. riso renders those from its own
-templates; `--trust` installs a theme that ships its own anyway. A theme that arrives from a git URL never passed through a
-catalog at all, which is exactly why the check runs twice.
+templates; `--trust` installs a theme that ships its own anyway. A
+theme that arrives from a git URL never passed through a catalog at
+all, which is exactly why the check runs twice.
 
 ## Themes
 
@@ -257,7 +258,9 @@ These two are the official themes. The catalog grows with community
 submissions: browse it at [catalog.riso.re](https://catalog.riso.re).
 It is a [static index](https://github.com/eldios/riso-themes) pointing
 at ordinary git repositories, so publishing a theme needs no account
-anywhere and installing one is a clone with a checksum.
+anywhere and installing one is a clone with a checksum. Every command
+that reads the catalog, the pickers included, takes `--catalog <URL>`
+to read another index instead.
 
 | | |
 | :---: | :---: |

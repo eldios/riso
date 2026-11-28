@@ -5,6 +5,7 @@ mod common;
 
 mod apps;
 mod backgrounds;
+mod catalog;
 mod check;
 mod config;
 mod data;

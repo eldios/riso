@@ -10,7 +10,7 @@ use riso_core::snapshot::Store;
 
 use crate::cli::ConfigAction;
 use crate::output::{emit, OutputFormat};
-use crate::paths::{state_or_default, user_plugin_dir, DEFAULT_CATALOG};
+use crate::paths::{state_or_default, user_plugin_dir};
 use crate::{apps, check, wire};
 
 pub(crate) fn run(action: Option<ConfigAction>, output: OutputFormat) -> Result<(), String> {
@@ -24,7 +24,8 @@ pub(crate) fn run(action: Option<ConfigAction>, output: OutputFormat) -> Result<
             name,
             state,
             desktop,
-        } => run_check(name, state, desktop, output),
+            catalog,
+        } => run_check(name, state, desktop, &catalog.url, output),
         ConfigAction::List => list(output),
         ConfigAction::Get { key } => get(&key, output),
         ConfigAction::Set { key, value } => set(&key, value, output),
@@ -106,6 +107,7 @@ fn run_check(
     name: Option<String>,
     state: Option<PathBuf>,
     desktop: Option<String>,
+    catalog: &str,
     output: OutputFormat,
 ) -> Result<(), String> {
     let state_dir = state_or_default(state)?;
@@ -117,7 +119,7 @@ fn run_check(
     };
     let theme_dirs = catalog::default_theme_dirs();
     let Some(name) = name else {
-        let checks = check::run(&state_dir, &theme_dirs, DEFAULT_CATALOG, desktop);
+        let checks = check::run(&state_dir, &theme_dirs, catalog, desktop);
         if !emit(output, &checks)? {
             check::print(&checks);
         }
@@ -126,7 +128,7 @@ fn run_check(
         }
         return Ok(());
     };
-    let checks = check::select(&name, &state_dir, &theme_dirs, DEFAULT_CATALOG, desktop)?;
+    let checks = check::select(&name, &state_dir, &theme_dirs, catalog, desktop)?;
     if !emit(output, &checks)? {
         check::print(&checks);
     }

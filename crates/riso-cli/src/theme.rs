@@ -63,12 +63,12 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
             gui,
             tui,
             into,
-            catalog: index_url,
+            catalog,
             name,
             trust,
         } => {
-            if let Some(picked) = pick(gui, tui, data::What::Catalog, data::Purpose::Install, &None)
-            {
+            let what = data::What::Catalog(catalog.url.clone());
+            if let Some(picked) = pick(gui, tui, what, data::Purpose::Install, &None) {
                 return picked;
             }
             let Some(source) = source else {
@@ -76,15 +76,15 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
                     "a theme name or git URL is needed, or --gui/--tui to browse".to_owned(),
                 );
             };
-            install(&source, into, &index_url, name, trust, output)
+            install(&source, into, &catalog.url, name, trust, output)
         }
         ThemeAction::Update {
             name,
             into,
-            catalog: index_url,
+            catalog,
             trust,
             quiet,
-        } => update(name, into, &index_url, trust, quiet, output),
+        } => update(name, into, &catalog.url, trust, quiet, output),
         ThemeAction::Validate { path, warn_only } => run_validate(&path, warn_only, output),
         ThemeAction::Remove { name, into } => remove(&name, into, output),
     }
