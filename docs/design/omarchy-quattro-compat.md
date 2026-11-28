@@ -96,13 +96,15 @@ light.
 
 ## Deliberate divergences
 
-Three, each narrowing a silent failure. All are unreachable for a well-formed
-theme, so output stays identical for every theme Omarchy ships.
+None changes the output: each one reports what upstream passes over
+silently, so a theme gets the same files from both and its author hears about
+the mistakes.
 
-**A derivation from a missing or non-color source is skipped.** Upstream
-blends from black instead, so a theme without `red` gets `#333333` as
-`bright_red`. Here the key is left unset, and a non-color source is reported
-by name.
+**A shade derived from black is reported.** When the color a shade derives
+from is missing or not six hex digits, upstream blends from black: a theme
+without `red` gets `#333333` as `bright_red` and one without a usable
+`orange` gets `#000000` as `brown`. riso writes the same values and names
+the shade and its source.
 
 **Malformed keys and values are reported per line.** Upstream reports them too,
 but without a line number.

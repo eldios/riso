@@ -9,6 +9,8 @@ part of the format:
   semantic name and the accent come from fallbacks
 - `themes/paper.toml` - legacy short names, `purple`, single quotes, a
   trailing comment and a light background with no stated mode
+- `themes/broken.toml` - mistakes a theme can make: no red, an orange that
+  is not a color, a yellow without its `#`
 - `templates/dialect.conf.tpl` - every token kind the dialect resolves
 - `templates/passthrough.conf.tpl` - tokens that must be copied through as
   they are

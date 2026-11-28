@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use riso_core::palette::Palette;
+use riso_core::palette::{Palette, Warning};
 use riso_core::template;
 
 fn vectors() -> PathBuf {
@@ -40,9 +40,12 @@ fn stems(dir: &str, extension: &str) -> Vec<String> {
     names
 }
 
+/// The vector whose mistakes leave tokens unresolved, upstream as here.
+const BROKEN: &str = "broken";
+
 fn themes() -> Vec<String> {
     let names = stems("themes", ".toml");
-    assert!(names.len() >= 3, "expected every theme vector: {names:?}");
+    assert!(names.len() >= 4, "expected every theme vector: {names:?}");
     names
 }
 
@@ -87,7 +90,7 @@ fn renders_every_template_vector() {
 /// A leftover `{{ ... }}` in a generated file is a hole the desktop would show.
 #[test]
 fn leaves_no_placeholder_behind_in_the_dialect_vector() {
-    for theme in themes() {
+    for theme in themes().into_iter().filter(|t| t != BROKEN) {
         let rendered = template::render(&template("dialect.conf"), &resolved(&theme));
         assert!(
             !rendered.contains("{{"),
@@ -105,6 +108,26 @@ fn an_undeclared_accent_comes_from_color4() {
     );
     assert_eq!(resolved("paper").get("accent").as_deref(), Some("#3d6a9e"));
     assert_eq!(resolved("harbor").get("accent").as_deref(), Some("#e0a458"));
+}
+
+/// A shade of a missing or malformed color blends from black, so it is
+/// still a color, and the theme's author hears about it.
+#[test]
+fn a_shade_of_a_broken_color_derives_from_black_and_is_reported() {
+    let source = read(&vectors().join("themes/broken.toml"));
+    let (palette, warnings) = Palette::parse(&source).0.resolve(false);
+
+    assert_eq!(palette.get("bright_red").as_deref(), Some("#333333"));
+    assert_eq!(palette.get("brown").as_deref(), Some("#000000"));
+    assert_eq!(palette.get("bright_yellow").as_deref(), Some("#eec239"));
+    let reported: Vec<&str> = warnings
+        .iter()
+        .filter_map(|w| match w {
+            Warning::DerivedFromBlack { key, .. } => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reported, ["brown", "bright_red"]);
 }
 
 /// The keys riso adds on top, which upstream has no equivalent for.

@@ -86,10 +86,12 @@ pub enum Warning {
     EmptyValue {
         key: String,
     },
-    /// A derivation was skipped because its source was not a `#rrggbb` color.
-    UnderivableColor {
+    /// A shade was derived from black because the color it derives from,
+    /// `source`, is missing or not a hex color; `value` is what it held.
+    DerivedFromBlack {
         key: String,
         source: String,
+        value: String,
     },
 }
 
@@ -269,8 +271,9 @@ impl Palette {
 
     /// Blend `source` towards `towards` to fill `key`, when `key` is absent.
     ///
-    /// Upstream feeds a non-color source straight into the blend and emits
-    /// garbage. Here the derivation is skipped and reported instead.
+    /// A source that is missing or not a hex color blends from black, as
+    /// upstream does, so the key always holds a usable color; the theme's
+    /// author is told which one.
     fn derive(
         &mut self,
         key: &str,
@@ -282,16 +285,15 @@ impl Palette {
         if self.non_empty(key).is_some() {
             return;
         }
-        let Some(raw) = self.non_empty(source) else {
-            return;
-        };
-        let Ok(start) = Rgb::from_hex(&raw) else {
-            warnings.push(Warning::UnderivableColor {
+        let value = self.get(source).unwrap_or_default();
+        let start = derivation_base(&value).unwrap_or_else(|| {
+            warnings.push(Warning::DerivedFromBlack {
                 key: key.to_owned(),
-                source: raw,
+                source: source.to_owned(),
+                value: value.clone(),
             });
-            return;
-        };
+            Rgb::from_hex(BLACK).expect("constant is valid hex")
+        });
         let end = Rgb::from_hex(towards).expect("constant is valid hex");
         let amount = parse_amount(amount).expect("constant is a valid amount");
         self.set(key, mix(start, end, amount).to_hex());
@@ -339,6 +341,13 @@ impl Palette {
         };
         self.set("mode", mode.to_owned());
     }
+}
+
+/// The color a shade derives from: six hex digits, the `#` optional, which
+/// is what upstream's blend accepts.
+fn derivation_base(value: &str) -> Option<Rgb> {
+    let digits = value.strip_prefix('#').unwrap_or(value);
+    Rgb::from_hex(&format!("#{digits}")).ok()
 }
 
 /// Take the text between the first pair of quotes, else trim the raw value.
@@ -480,12 +489,34 @@ mod tests {
     }
 
     #[test]
-    fn reports_a_derivation_it_could_not_perform() {
+    fn a_shade_of_a_non_color_derives_from_black_and_says_so() {
         let (palette, _) = Palette::parse("background = \"#1a1b26\"\norange = notacolor\n");
-        let (_, warnings) = palette.resolve(false);
-        assert!(warnings.contains(&Warning::UnderivableColor {
+        let (palette, warnings) = palette.resolve(false);
+        assert_eq!(palette.get("brown").as_deref(), Some("#000000"));
+        assert!(warnings.contains(&Warning::DerivedFromBlack {
             key: "brown".into(),
-            source: "notacolor".into()
+            source: "orange".into(),
+            value: "notacolor".into()
         }));
+    }
+
+    #[test]
+    fn a_shade_of_a_missing_color_derives_from_black_and_says_so() {
+        let (palette, warnings) = Palette::parse("background = \"#1a1b26\"\n")
+            .0
+            .resolve(false);
+        assert_eq!(palette.get("bright_red").as_deref(), Some("#333333"));
+        assert_eq!(palette.get("brown").as_deref(), Some("#000000"));
+        assert!(warnings.contains(&Warning::DerivedFromBlack {
+            key: "bright_red".into(),
+            source: "red".into(),
+            value: String::new()
+        }));
+    }
+
+    #[test]
+    fn a_base_without_its_hash_still_derives() {
+        let palette = resolved("background = \"#1a1b26\"\nred = \"f7768e\"\n");
+        assert_eq!(palette.get("bright_red").as_deref(), Some("#f991a5"));
     }
 }

@@ -70,8 +70,11 @@ pub fn report_warnings(warnings: &[riso_core::palette::Warning]) {
             Warning::EmptyValue { key } => {
                 format!("'{key}' resolved to nothing, its placeholder will render empty")
             }
-            Warning::UnderivableColor { key, source } => {
-                format!("cannot derive '{key}': '{source}' is not a hex color")
+            Warning::DerivedFromBlack { key, source, value } if value.is_empty() => {
+                format!("'{key}' derived from black: '{source}' is missing")
+            }
+            Warning::DerivedFromBlack { key, source, value } => {
+                format!("'{key}' derived from black: '{source}' is '{value}', not a hex color")
             }
         };
         eprintln!("riso: {text}");
