@@ -147,3 +147,41 @@ fn a_failing_background_command_is_reported_with_its_status() {
     assert!(!run.status.success(), "backgrounds next hid the failure");
     assert!(err(&run).contains("42"), "stderr: {}", err(&run));
 }
+
+#[test]
+fn a_desktop_that_cannot_be_told_does_not_stop_the_configured_command() {
+    let sb = Sandbox::new();
+    sb.real_bin("sh");
+    let run = sb.riso(&[
+        "config",
+        "set",
+        "background-command",
+        r#"printf %s "$1" > "$HOME/painted""#,
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let image = sb.write("wall.png", "png");
+    let state = sb.state();
+    // An Omarchy session whose shell wrapper is not installed.
+    let omarchy = sb.home().join("omarchy");
+
+    let run = sb.riso_env(
+        &[
+            "backgrounds",
+            "set",
+            image.to_str().expect("utf8"),
+            "--state",
+            state.to_str().expect("utf8"),
+        ],
+        "OMARCHY_PATH",
+        omarchy.to_str().expect("utf8"),
+    );
+
+    let painted = std::fs::read_to_string(sb.home().join("painted")).expect("painted");
+    assert_eq!(
+        painted,
+        image.to_str().expect("utf8"),
+        "the command did not run"
+    );
+    assert!(!run.status.success(), "the desktop failure was hidden");
+    assert!(err(&run).contains("omarchy-shell"), "stderr: {}", err(&run));
+}

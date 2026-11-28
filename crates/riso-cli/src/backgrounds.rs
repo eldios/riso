@@ -130,18 +130,28 @@ pub(crate) fn set_background(
         let _ = background::remember(state, &theme, &image);
     }
 
+    // Both are told even when one fails, as theme set does; then every
+    // failure is reported.
+    let mut failures = Vec::new();
     if !no_reload {
-        Desktop::detect()
-            .set_background(&ProcessExecutor, &image, omarchy_shell_config().as_deref())
-            .map_err(|e| e.to_string())?;
-        if let Some(painter) = painter() {
-            painter
-                .paint(&ProcessExecutor, &image)
-                .map_err(|e| e.to_string())?;
-        }
+        let desktop = Desktop::detect().set_background(
+            &ProcessExecutor,
+            &image,
+            omarchy_shell_config().as_deref(),
+        );
+        let painted = painter().map(|painter| painter.paint(&ProcessExecutor, &image));
+        failures.extend(desktop.err());
+        failures.extend(painted.and_then(Result::err));
     }
     if !emit(output, &serde_json::json!({ "background": image }))? {
         println!("background {}", image.display());
     }
-    Ok(())
+    match failures.as_slice() {
+        [] => Ok(()),
+        errors => Err(errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ")),
+    }
 }
