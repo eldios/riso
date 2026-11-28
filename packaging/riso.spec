@@ -38,6 +38,7 @@ install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_datadir}/doc/%{name}/READM
 - Video wallpapers: played by Omarchy, or by a configured background-command (mpvpaper is an optional requirement)
 - Shades of a missing base color render as upstream, with a warning
 - Conformance tests run on riso's own vectors
+- Themes that ship Lua or terminal configs need --trust to install or update
 
 * Fri Sep 04 2026 Emanuele Calo <me@lele.rip> - 0.7.1-1
 - The contact address in packaging, workflow and code of conduct is me@lele.rip.
