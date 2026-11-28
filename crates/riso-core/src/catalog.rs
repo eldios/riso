@@ -122,14 +122,28 @@ pub fn user_theme_dir() -> Option<PathBuf> {
 /// riso at themes it ships, without every command having to name them.
 pub fn default_theme_dirs() -> Vec<PathBuf> {
     let omarchy = crate::config::Config::load_or_default().omarchy_themes;
-    default_theme_dirs_with(
-        if omarchy {
-            from_env("OMARCHY_PATH")
-        } else {
-            None
-        },
-        omarchy,
-    )
+    let install = omarchy
+        .then(|| from_env("OMARCHY_PATH"))
+        .flatten()
+        .map(|path| OmarchyInstall {
+            packaged: from_env("OMARCHY_PACKAGED_THEMES_PATH")
+                .unwrap_or_else(|| PathBuf::from(OMARCHY_PACKAGED_THEMES)),
+            path,
+        });
+    default_theme_dirs_with(install, omarchy)
+}
+
+/// Where Omarchy's packages install the parts of its themes that are not in
+/// its source tree, the backgrounds above all. Omarchy reads the same
+/// variable with the same default.
+const OMARCHY_PACKAGED_THEMES: &str = "/usr/share/omarchy/themes";
+
+/// The two places an Omarchy install keeps its themes.
+struct OmarchyInstall {
+    /// `OMARCHY_PATH`: the source tree, which may be a checkout.
+    path: PathBuf,
+    /// The packaged tree, holding each theme's `backgrounds/`.
+    packaged: PathBuf,
 }
 
 /// The search path, given whether an Omarchy install is present and whether
@@ -139,14 +153,23 @@ pub fn default_theme_dirs() -> Vec<PathBuf> {
 /// and the ones its users install in its own directory, are part of the
 /// default view rather than something every command must be told about.
 /// Setting `omarchy-themes = false` in the configuration opts out of both.
-fn default_theme_dirs_with(omarchy: Option<PathBuf>, omarchy_user: bool) -> Vec<PathBuf> {
+///
+/// The packaged tree sits before the source tree: a theme's own files win
+/// over the packaged ones, which is the order Omarchy stages them in. With
+/// `OMARCHY_PATH` on a checkout the two differ, and only the packaged one
+/// has the backgrounds.
+fn default_theme_dirs_with(omarchy: Option<OmarchyInstall>, omarchy_user: bool) -> Vec<PathBuf> {
     let mut dirs = vec![
         PathBuf::from("/usr/share/riso/themes"),
         PathBuf::from("/etc/riso/themes"),
     ];
 
     if let Some(omarchy) = omarchy {
-        dirs.push(omarchy.join("themes"));
+        let themes = omarchy.path.join("themes");
+        if omarchy.packaged != themes {
+            dirs.push(omarchy.packaged);
+        }
+        dirs.push(themes);
     }
 
     if let Some(list) = std::env::var_os("RISO_THEMES") {
@@ -516,15 +539,46 @@ mod tests {
         assert_eq!(Some(dirs.last().unwrap()), user_theme_dir().as_ref());
     }
 
+    fn install(path: &str, packaged: &str) -> Option<OmarchyInstall> {
+        Some(OmarchyInstall {
+            path: PathBuf::from(path),
+            packaged: PathBuf::from(packaged),
+        })
+    }
+
+    fn position(dirs: &[PathBuf], wanted: &str) -> usize {
+        dirs.iter()
+            .position(|d| d == Path::new(wanted))
+            .unwrap_or_else(|| panic!("{wanted} not on the path: {dirs:?}"))
+    }
+
     #[test]
     fn an_omarchy_install_joins_the_search_path_before_the_user() {
-        let dirs = default_theme_dirs_with(Some(PathBuf::from("/usr/share/omarchy")), true);
-        let omarchy = dirs
-            .iter()
-            .position(|d| d == Path::new("/usr/share/omarchy/themes"))
-            .expect("omarchy themes on the path");
+        let dirs = default_theme_dirs_with(
+            install("/usr/share/omarchy", "/usr/share/omarchy/themes"),
+            true,
+        );
+        let omarchy = position(&dirs, "/usr/share/omarchy/themes");
         let user = dirs.len() - 1;
         assert!(omarchy < user, "the user's own themes still win");
+        assert_eq!(
+            dirs.iter()
+                .filter(|d| *d == Path::new("/usr/share/omarchy/themes"))
+                .count(),
+            1,
+            "an installed Omarchy is its own packaged tree: listed once"
+        );
+    }
+
+    #[test]
+    fn a_checkout_still_finds_the_packaged_backgrounds_beneath_its_themes() {
+        let dirs = default_theme_dirs_with(
+            install("/home/me/src/omarchy", "/usr/share/omarchy/themes"),
+            true,
+        );
+        let packaged = position(&dirs, "/usr/share/omarchy/themes");
+        let checkout = position(&dirs, "/home/me/src/omarchy/themes");
+        assert!(packaged < checkout, "the theme's own files win");
     }
 
     #[test]

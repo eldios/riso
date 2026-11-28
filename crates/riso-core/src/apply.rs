@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::background;
+use crate::background::{self, Media, Painter};
 use crate::desktop::{Desktop, Payload};
 use crate::error::IoError;
 use crate::names::{locate, normalize_name, resolve_name};
@@ -107,6 +107,8 @@ pub struct Request {
     pub shell_config: Option<PathBuf>,
     /// Skip telling the running desktop about the change.
     pub skip_reload: bool,
+    /// The user's own wallpaper command, run alongside the desktop's.
+    pub painter: Option<Painter>,
 }
 
 #[derive(Debug, Default)]
@@ -187,8 +189,11 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
             let _ = request
                 .desktop
                 .set_background(exec, image, request.shell_config.as_deref());
+            if let Some(painter) = &request.painter {
+                let _ = painter.paint(exec, image);
+            }
         }
-        request.desktop.post_apply(exec);
+        request.desktop.post_apply(exec, &name);
     }
 
     if request.parts.hooks {
@@ -255,14 +260,21 @@ fn set_background(
         .collect();
     dirs.push(target.join(BACKGROUNDS_DIR));
 
-    let images = background::candidates(&dirs);
+    let media = request.desktop.media().with(request.painter.as_ref());
+    let images = background::candidates(&dirs, media);
     let link_path = current.join(BACKGROUND_LINK);
 
     // A theme the user has already picked a wallpaper for gets that one back,
     // which is what makes a theme a look rather than a lottery. Only a theme
     // with no choice on record cycles, so a second apply still moves through
     // the images a theme ships with.
-    let chosen = match background::remembered(&request.state_dir, name) {
+    // A video remembered from a desktop that plays them is no choice on one
+    // that cannot, but it stays on record for when that desktop is back.
+    let remembered = background::remembered(&request.state_dir, name);
+    let usable = remembered
+        .clone()
+        .filter(|path| media == Media::ImagesAndVideos || !background::is_video(path));
+    let chosen = match usable {
         Some(remembered) => remembered,
         None => {
             // The first apply of a theme settles its wallpaper: what is
@@ -274,7 +286,9 @@ fn set_background(
             let Some(settled) = showing.or_else(|| images.first().cloned()) else {
                 return Ok(None);
             };
-            let _ = background::remember(&request.state_dir, name, &settled);
+            if remembered.is_none() {
+                let _ = background::remember(&request.state_dir, name, &settled);
+            }
             settled
         }
     };
@@ -499,6 +513,7 @@ mod tests {
             desktop: Desktop::Omarchy,
             shell_config: None,
             skip_reload: false,
+            painter: None,
         }
     }
 
@@ -594,6 +609,79 @@ mod tests {
             .background
             .expect("a background");
         assert_eq!(again, chosen);
+    }
+
+    #[test]
+    fn backgrounds_from_a_tree_beneath_the_theme_join_it_and_lose_to_its_own() {
+        let f = fixture();
+        let packaged = f.system.with_file_name("packaged");
+        write(
+            &packaged.join("tokyo-night/backgrounds/1-night.png"),
+            "packaged",
+        );
+        write(
+            &packaged.join("tokyo-night/backgrounds/2-dawn.png"),
+            "packaged",
+        );
+        write(&f.system.join("tokyo-night/backgrounds/1-night.png"), "own");
+        let mut request = request(&f, "tokyo-night");
+        request.theme_dirs.insert(0, packaged);
+
+        let applied = apply(&request, &RecordingExecutor::default()).expect("apply");
+
+        let backgrounds = f.state.join("current/theme/backgrounds");
+        assert_eq!(applied.background, Some(backgrounds.join("1-night.png")));
+        assert!(backgrounds.join("2-dawn.png").is_file());
+        assert_eq!(
+            std::fs::read_to_string(backgrounds.join("1-night.png")).expect("read"),
+            "own"
+        );
+    }
+
+    #[test]
+    fn a_video_is_a_wallpaper_only_on_a_desktop_that_plays_it() {
+        let f = fixture();
+        write(&f.system.join("tokyo-night/backgrounds/1-loop.mp4"), "mp4");
+        write(&f.system.join("tokyo-night/backgrounds/2-still.png"), "png");
+        let video = f.state.join("current/theme/backgrounds/1-loop.mp4");
+
+        let mut request = request(&f, "tokyo-night");
+        let applied = apply(&request, &RecordingExecutor::default()).expect("apply");
+        assert_eq!(applied.background.as_ref(), Some(&video));
+
+        // The video stays remembered, but Hyprland alone has nothing to play it.
+        request.desktop = Desktop::Hyprland;
+        let applied = apply(&request, &RecordingExecutor::default()).expect("apply");
+        let chosen = applied.background.expect("a background");
+        assert!(chosen.ends_with("2-still.png"), "{}", chosen.display());
+
+        request.desktop = Desktop::Omarchy;
+        let applied = apply(&request, &RecordingExecutor::default()).expect("apply");
+        assert_eq!(applied.background, Some(video), "the video was forgotten");
+    }
+
+    #[test]
+    fn a_painter_that_plays_videos_gets_them_on_any_desktop() {
+        let f = fixture();
+        write(&f.system.join("tokyo-night/backgrounds/1-loop.mp4"), "mp4");
+        let mut request = request(&f, "tokyo-night");
+        request.desktop = Desktop::Hyprland;
+        request.painter = Some(Painter {
+            command: "player \"$1\"".to_owned(),
+            videos: true,
+        });
+        let recorder = RecordingExecutor::default();
+
+        let applied = apply(&request, &recorder).expect("apply");
+
+        let video = f.state.join("current/theme/backgrounds/1-loop.mp4");
+        assert_eq!(applied.background.as_ref(), Some(&video));
+        let painted = format!("sh -c player \"$1\" riso {}", video.display());
+        assert!(
+            recorder.calls().contains(&painted),
+            "the painter was not run: {:?}",
+            recorder.calls()
+        );
     }
 
     #[test]

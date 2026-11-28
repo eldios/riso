@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-REF="${1:-v4.0.0}"
+REF="${1:-v4.6.0-rc1}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OMARCHY="$ROOT/target/omarchy-$REF"
 WORK="$ROOT/target/conformance-$REF"

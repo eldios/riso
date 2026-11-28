@@ -1,0 +1,9 @@
+# Legacy short names and a light background with no stated mode.
+bg = "#f4efe6"
+fg = "#3b3a36"
+red = '#b5473a' # single quotes, trailing comment
+green = "#5c7f3a"
+yellow = "#a8822a"
+blue = "#3d6a9e"
+purple = "#8a5a9b"
+cyan = "#3b8580"

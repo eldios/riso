@@ -1,6 +1,6 @@
 # Maintainer: Emanuele Calo <me@lele.rip>
 pkgname=riso-bin
-pkgver=0.7.1
+pkgver=0.8.0
 pkgrel=1
 pkgdesc="Modular ricing framework: renders themes into the files a desktop reads (prebuilt binary)"
 arch=('x86_64')
@@ -10,6 +10,7 @@ license=('MIT')
 options=('!debug')
 # git and curl are called at run time to install themes and plugins.
 depends=('glibc' 'gcc-libs' 'git' 'curl')
+optdepends=('mpvpaper: video wallpapers outside Omarchy')
 provides=('riso')
 conflicts=('riso')
 source=("riso-v$pkgver-x86_64-linux.tar.gz::$url/releases/download/v$pkgver/riso-v$pkgver-x86_64-linux.tar.gz"

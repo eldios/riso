@@ -10,6 +10,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/eldios/riso"
 license=('MIT')
 depends=('git' 'curl')
+optdepends=('mpvpaper: video wallpapers outside Omarchy')
 makedepends=('cargo' 'git')
 provides=('riso')
 conflicts=('riso')

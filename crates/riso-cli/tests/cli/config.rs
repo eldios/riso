@@ -32,3 +32,21 @@ fn an_unknown_key_is_an_error() {
     let run = sb.riso(&["config", "get", "nope"]);
     assert!(!run.status.success());
 }
+
+#[test]
+fn the_background_command_roundtrips_and_an_empty_value_removes_it() {
+    let sb = Sandbox::new();
+    let run = sb.riso(&["config", "set", "background-command", "player \"$1\""]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let run = sb.riso(&["config", "get", "background-command"]);
+    assert_eq!(out(&run).trim(), "player \"$1\"");
+
+    let run = sb.riso(&["config", "set", "background-command", ""]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let file =
+        std::fs::read_to_string(sb.home().join(".config/riso/config.toml")).expect("config.toml");
+    assert!(!file.contains("background-command ="), "{file}");
+
+    let run = sb.riso(&["config", "set", "background-command-videos", "maybe"]);
+    assert!(!run.status.success(), "a non-boolean must be refused");
+}

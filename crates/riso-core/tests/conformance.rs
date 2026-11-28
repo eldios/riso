@@ -1,19 +1,16 @@
-//! Conformance against Omarchy 4.
+//! The theme format, checked against fixed vectors.
 //!
-//! The expected files under `tests/fixtures` were produced by running the
-//! upstream shell pipeline (`omarchy-theme-color`, `omarchy-theme-set-templates`)
-//! at tag v4.0.0. They assert that `riso` is a drop-in replacement, not merely
-//! that it is self-consistent.
+//! The vectors under `tests/vectors` are riso's own themes and templates, with
+//! the palette and output Omarchy's pipeline produces for them. They pin the
+//! format down offline; `just conformance` compares against upstream itself.
 
 use std::path::{Path, PathBuf};
 
-use riso_core::palette::Palette;
+use riso_core::palette::{Palette, Warning};
 use riso_core::template;
 
-const RENDERED_THEMES: &[&str] = &["tokyo-night", "rose-pine", "catppuccin-latte"];
-
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+fn vectors() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors")
 }
 
 fn read(path: &Path) -> String {
@@ -21,43 +18,49 @@ fn read(path: &Path) -> String {
 }
 
 fn resolved(theme: &str) -> Palette {
-    let source = read(&fixtures().join("themes").join(format!("{theme}.toml")));
+    let source = read(&vectors().join("themes").join(format!("{theme}.toml")));
     let (palette, _) = Palette::parse(&source);
     let (palette, _) = palette.resolve(false);
     palette
 }
 
-fn theme_names() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(fixtures().join("themes"))
-        .expect("themes fixture directory")
+fn stems(dir: &str, extension: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(vectors().join(dir))
+        .unwrap_or_else(|e| panic!("read {dir}: {e}"))
         .filter_map(Result::ok)
         .filter_map(|entry| {
             entry
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
+                .file_name()
+                .to_string_lossy()
+                .strip_suffix(extension)
+                .map(str::to_owned)
         })
         .collect();
     names.sort();
     names
 }
 
-/// Every key upstream resolves must resolve here to the same value.
+/// The vector whose mistakes leave tokens unresolved, upstream as here.
+const BROKEN: &str = "broken";
+
+fn themes() -> Vec<String> {
+    let names = stems("themes", ".toml");
+    assert!(names.len() >= 4, "expected every theme vector: {names:?}");
+    names
+}
+
+fn template(name: &str) -> String {
+    read(&vectors().join("templates").join(format!("{name}.tpl")))
+}
+
+/// Every key the vector lists must resolve to the same value.
 ///
 /// Containment rather than equality: riso adds typography keys that upstream
-/// keeps outside the theme, so its palette is a superset. The promise this
-/// guards is that nothing upstream produces is missing or different.
+/// keeps outside the theme, so its palette is a superset.
 #[test]
-fn resolves_every_shipped_palette_exactly_like_upstream() {
-    let themes = theme_names();
-    assert!(
-        themes.len() >= 20,
-        "expected the full theme set, got {}",
-        themes.len()
-    );
-
-    for theme in themes {
-        let expected = read(&fixtures().join("palette").join(format!("{theme}.tsv")));
+fn resolves_every_palette_vector() {
+    for theme in themes() {
+        let expected = read(&vectors().join("palette").join(format!("{theme}.tsv")));
         let palette = resolved(&theme);
 
         for line in expected.lines() {
@@ -65,64 +68,72 @@ fn resolves_every_shipped_palette_exactly_like_upstream() {
             assert_eq!(
                 palette.get(key).as_deref(),
                 Some(value),
-                "{theme}: key '{key}' does not match upstream"
+                "{theme}: key '{key}'"
             );
         }
     }
 }
 
 #[test]
-fn renders_every_shipped_template_exactly_like_upstream() {
-    let templates: Vec<PathBuf> = std::fs::read_dir(fixtures().join("templates"))
-        .expect("templates fixture directory")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .collect();
-    assert!(!templates.is_empty(), "expected template fixtures");
-
-    for theme in RENDERED_THEMES {
-        let palette = resolved(theme);
-        for source in &templates {
-            let name = source
-                .file_stem()
-                .expect("template stem")
-                .to_string_lossy()
-                .into_owned();
-            let expected = read(&fixtures().join("rendered").join(theme).join(&name));
-            let actual = template::render(&read(source), &palette);
+fn renders_every_template_vector() {
+    for theme in themes() {
+        let palette = resolved(&theme);
+        for name in stems("templates", ".tpl") {
+            let expected = read(&vectors().join("rendered").join(&theme).join(&name));
+            let actual = template::render(&template(&name), &palette);
 
             assert_eq!(actual, expected, "render mismatch for {name} on {theme}");
         }
     }
 }
 
-/// Every placeholder must be consumed: a leftover `{{ ... }}` in a generated
-/// file is a hole the desktop would show.
+/// A leftover `{{ ... }}` in a generated file is a hole the desktop would show.
 #[test]
-fn leaves_no_placeholder_behind_in_any_shipped_template() {
-    let templates: Vec<PathBuf> = std::fs::read_dir(fixtures().join("templates"))
-        .expect("templates fixture directory")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .collect();
-
-    for theme in theme_names() {
-        let palette = resolved(&theme);
-        for source in &templates {
-            let rendered = template::render(&read(source), &palette);
-            assert!(
-                !rendered.contains("{{"),
-                "unresolved placeholder rendering {} for {theme}",
-                source.display()
-            );
-        }
+fn leaves_no_placeholder_behind_in_the_dialect_vector() {
+    for theme in themes().into_iter().filter(|t| t != BROKEN) {
+        let rendered = template::render(&template("dialect.conf"), &resolved(&theme));
+        assert!(
+            !rendered.contains("{{"),
+            "unresolved placeholder for {theme}:\n{rendered}"
+        );
     }
+}
+
+/// A theme without an accent takes it from color4, itself filled from blue.
+#[test]
+fn an_undeclared_accent_comes_from_color4() {
+    assert_eq!(
+        resolved("terminal").get("accent").as_deref(),
+        Some("#61afef")
+    );
+    assert_eq!(resolved("paper").get("accent").as_deref(), Some("#3d6a9e"));
+    assert_eq!(resolved("harbor").get("accent").as_deref(), Some("#e0a458"));
+}
+
+/// A shade of a missing or malformed color blends from black, so it is
+/// still a color, and the theme's author hears about it.
+#[test]
+fn a_shade_of_a_broken_color_derives_from_black_and_is_reported() {
+    let source = read(&vectors().join("themes/broken.toml"));
+    let (palette, warnings) = Palette::parse(&source).0.resolve(false);
+
+    assert_eq!(palette.get("bright_red").as_deref(), Some("#333333"));
+    assert_eq!(palette.get("brown").as_deref(), Some("#000000"));
+    assert_eq!(palette.get("bright_yellow").as_deref(), Some("#eec239"));
+    let reported: Vec<&str> = warnings
+        .iter()
+        .filter_map(|w| match w {
+            Warning::DerivedFromBlack { key, .. } => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reported, ["brown", "bright_red"]);
 }
 
 /// The keys riso adds on top, which upstream has no equivalent for.
 #[test]
 fn adds_typography_keys_upstream_leaves_out() {
-    let palette = resolved("tokyo-night");
+    let palette = resolved("harbor");
 
     for key in ["font_mono", "font_ui", "font_size"] {
         assert!(

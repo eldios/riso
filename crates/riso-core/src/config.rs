@@ -22,6 +22,13 @@ pub struct Config {
     pub omarchy_themes: bool,
     /// Output format when `-o` is not given: `human`, `json` or `yaml`.
     pub output: String,
+    /// Shell command run on every wallpaper change, with the file as `$1`,
+    /// for whatever draws the wallpaper when the desktop does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_command: Option<String>,
+    /// Whether `background-command` plays videos, which makes them
+    /// wallpapers on any desktop.
+    pub background_command_videos: bool,
 }
 
 impl Default for Config {
@@ -29,6 +36,8 @@ impl Default for Config {
         Self {
             omarchy_themes: true,
             output: "human".into(),
+            background_command: None,
+            background_command_videos: false,
         }
     }
 }
@@ -107,6 +116,8 @@ mod tests {
         let config = Config {
             omarchy_themes: false,
             output: "json".into(),
+            background_command: Some("painter \"$1\"".into()),
+            background_command_videos: true,
         };
         let text = toml::to_string(&config).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);

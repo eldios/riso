@@ -4,6 +4,7 @@
 //! that knowledge in one enum is what stops the rest of riso from assuming a
 //! particular desktop is running.
 
+use crate::background::Media;
 use crate::reload::{base64, Executor, ReloadError};
 
 /// The desktops riso knows how to notify.
@@ -54,6 +55,17 @@ impl Desktop {
             "niri" => Some(Self::Niri),
             "none" => Some(Self::None),
             _ => None,
+        }
+    }
+
+    /// What this desktop can show as a wallpaper.
+    ///
+    /// Omarchy plays videos in its own background daemon; elsewhere riso
+    /// knows of nothing that would.
+    pub fn media(self) -> Media {
+        match self {
+            Self::Omarchy => Media::ImagesAndVideos,
+            Self::Hyprland | Self::Sway | Self::Niri | Self::None => Media::Images,
         }
     }
 
@@ -127,10 +139,11 @@ impl Desktop {
     /// Run the desktop's own after-theme hooks, when it has any.
     ///
     /// Omarchy retints applications through named helper commands, and its
-    /// own theme pipeline runs this same list after a switch. Each is best
-    /// effort: a helper this installation does not carry is not an error,
-    /// and one that fails does not stop the rest.
-    pub fn post_apply(self, exec: &dyn Executor) {
+    /// own theme pipeline runs this same list after a switch, then the
+    /// user's `theme-set` hooks with the theme's name. Each is best effort: a
+    /// helper this installation does not carry is not an error, and one that
+    /// fails does not stop the rest.
+    pub fn post_apply(self, exec: &dyn Executor, theme: &str) {
         // Noctalia runs on any wlroots compositor and follows the theme
         // over IPC: setting the custom scheme rewrites its config and
         // re-reads the palette riso rendered, unconditionally. Best
@@ -142,25 +155,36 @@ impl Desktop {
         if self != Self::Omarchy {
             return;
         }
+        // The order `omarchy-theme-set` uses: what is on screen first, then
+        // configs other programs read on their next launch.
         const OMARCHY_POST_APPLY: &[&str] = &[
+            "omarchy-theme-set-icons",
             "omarchy-restart-terminal",
-            "omarchy-restart-hyprctl",
+            "omarchy-theme-set-foot",
+            "omarchy-theme-set-tmux",
             "omarchy-restart-btop",
             "omarchy-restart-opencode",
             "omarchy-restart-helix",
-            "omarchy-theme-set-foot",
-            "omarchy-theme-set-tmux",
+            "omarchy-theme-set-hunk",
+            "omarchy-restart-hyprctl",
             "omarchy-theme-set-gnome",
+            "omarchy-theme-set-qt",
             "omarchy-theme-set-pi",
             "omarchy-theme-set-claude",
+            "omarchy-theme-set-hermes",
+            "omarchy-theme-set-t3code",
+            "omarchy-theme-set-herdr-app",
             "omarchy-theme-set-browser",
+            "omarchy-theme-set-login",
             "omarchy-theme-set-vscode",
             "omarchy-theme-set-obsidian",
             "omarchy-theme-set-keyboard",
+            "omarchy-theme-set-fcitx5",
         ];
         for hook in OMARCHY_POST_APPLY {
             let _ = exec.run(hook, &[]);
         }
+        let _ = exec.run("omarchy-hook", &["theme-set".to_owned(), theme.to_owned()]);
     }
 
     /// Hand the desktop a new wallpaper.
@@ -361,15 +385,32 @@ mod tests {
     #[test]
     fn noctalia_re_reads_the_palette_everywhere_and_omarchy_keeps_its_hooks() {
         let recorder = RecordingExecutor::default();
-        Desktop::Omarchy.post_apply(&recorder);
+        Desktop::Omarchy.post_apply(&recorder, "tokyo-night");
         let calls = recorder.calls();
         let ran = |name: &str| calls.iter().any(|c| c.trim_end() == name);
         assert!(ran("noctalia msg color-scheme-set custom riso"));
-        assert!(ran("omarchy-restart-terminal"));
-        assert!(ran("omarchy-theme-set-vscode"));
+        for hook in [
+            "omarchy-theme-set-icons",
+            "omarchy-restart-terminal",
+            "omarchy-theme-set-hunk",
+            "omarchy-theme-set-qt",
+            "omarchy-theme-set-hermes",
+            "omarchy-theme-set-t3code",
+            "omarchy-theme-set-herdr-app",
+            "omarchy-theme-set-login",
+            "omarchy-theme-set-vscode",
+            "omarchy-theme-set-fcitx5",
+        ] {
+            assert!(ran(hook), "{hook} did not run");
+        }
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some("omarchy-hook theme-set tokyo-night"),
+            "the user's hooks run last, after every retint"
+        );
 
         let recorder = RecordingExecutor::default();
-        Desktop::Hyprland.post_apply(&recorder);
+        Desktop::Hyprland.post_apply(&recorder, "tokyo-night");
         assert_eq!(
             recorder.calls(),
             ["noctalia msg color-scheme-set custom riso"]

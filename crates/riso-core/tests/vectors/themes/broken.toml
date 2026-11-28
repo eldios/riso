@@ -1,0 +1,10 @@
+# A theme with mistakes: no red at all, an orange that is not a color,
+# and a yellow without its leading hash.
+background = "#1c1917"
+foreground = "#e7e5e4"
+orange = "amber"
+yellow = "eab308"
+green = "#65a30d"
+blue = "#2563eb"
+magenta = "#c026d3"
+cyan = "#0891b2"

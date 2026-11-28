@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
+use riso_core::background::Painter;
 use riso_core::catalog;
+use riso_core::config::Config;
 
 /// Where `theme install` fetches from, and the first place `set` looks.
 pub(crate) const DEFAULT_CATALOG: &str = "https://catalog.riso.re/index.json";
@@ -57,6 +59,11 @@ pub(crate) fn omarchy_path() -> Option<PathBuf> {
     std::env::var_os("OMARCHY_PATH")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+/// The wallpaper command the configuration names, if any.
+pub(crate) fn painter() -> Option<Painter> {
+    Painter::from_config(&Config::load_or_default())
 }
 
 /// Omarchy publishes its shell config; with it riso calls Quickshell

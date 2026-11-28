@@ -55,3 +55,66 @@ fn mode_roundtrips_and_get_reports_both() {
     assert!(run.status.success());
     assert!(out(&run).contains("fit"), "stdout: {}", out(&run));
 }
+
+#[test]
+fn next_reaches_a_video_only_on_a_desktop_that_plays_it() {
+    let sb = Sandbox::new();
+    let dir = sb.theme("tokyo-night").join("backgrounds");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("1-still.png"), b"png").expect("write");
+    std::fs::write(dir.join("2-loop.mp4"), b"mp4").expect("write");
+    let run = sb.riso(&[
+        "theme",
+        "set",
+        "tokyo-night",
+        "--desktop",
+        "none",
+        "--no-reload",
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let link = sb.state().join("current/background");
+    let state = sb.state();
+    let state = state.to_str().expect("utf8");
+
+    let run = sb.riso(&["backgrounds", "next", "--state", state, "--no-reload"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let target = std::fs::read_link(&link).expect("link");
+    assert!(target.ends_with("1-still.png"), "{}", target.display());
+
+    let omarchy = sb.home().join("omarchy");
+    let run = sb.riso_env(
+        &["backgrounds", "next", "--state", state, "--no-reload"],
+        "OMARCHY_PATH",
+        omarchy.to_str().expect("utf8"),
+    );
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let target = std::fs::read_link(&link).expect("link");
+    assert!(target.ends_with("2-loop.mp4"), "{}", target.display());
+}
+
+#[test]
+fn a_configured_command_draws_every_change_and_unlocks_videos() {
+    let sb = Sandbox::new();
+    sb.real_bin("sh");
+    for (key, value) in [
+        ("background-command", r#"printf %s "$1" > "$HOME/painted""#),
+        ("background-command-videos", "true"),
+    ] {
+        let run = sb.riso(&["config", "set", key, value]);
+        assert!(run.status.success(), "stderr: {}", err(&run));
+    }
+    let dir = sb.theme("tokyo-night").join("backgrounds");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("1-still.png"), b"png").expect("write");
+    // A name a shell would split, to prove the path is never shell text.
+    std::fs::write(dir.join("2-loop; echo x.mp4"), b"mp4").expect("write");
+    let painted = || std::fs::read_to_string(sb.home().join("painted")).expect("painted");
+
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1-still.png"), "{}", painted());
+
+    let run = sb.riso(&["backgrounds", "next"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/2-loop; echo x.mp4"), "{}", painted());
+}

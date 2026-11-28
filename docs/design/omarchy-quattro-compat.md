@@ -1,7 +1,7 @@
 # Omarchy 4 compatibility
 
 What `riso` must reproduce to stand in for Omarchy's theming pipeline, and
-where it deliberately does not.
+where it deliberately does not. The target is Omarchy 4.6.
 
 ## The contract
 
@@ -52,8 +52,8 @@ pattern.
 ```
 
 The amount is a fraction or a percentage; a bare number above 1 is read as a
-percentage. Values are clamped to `0..1`. Channels round half-up, matching the
-`int(x + 0.5)` of the original awk.
+percentage. Values are clamped to `0..1`. Channels round half-up, as upstream
+does.
 
 ### Gradients
 
@@ -85,21 +85,26 @@ earlier one produced:
 7. missing shades are derived by blending: `dark_background` is `background`
    25% towards black, each `bright_*` is its base 20% towards white
 8. ANSI slots are filled back in from the semantic names
-9. legacy short names are republished from the canonical values
-10. the mode is taken from `mode`, then `theme_type`, then a `light.mode`
+9. `accent` falls back to `color4`, so a theme that names only `blue` or
+   `color4` still has one
+10. legacy short names are republished from the canonical values
+11. the mode is taken from `mode`, then `theme_type`, then a `light.mode`
     marker file, then background luminance, then `dark`
 
-Step 10's luminance test sums the three channels and calls anything above 382
+Step 11's luminance test sums the three channels and calls anything above 382
 light.
 
 ## Deliberate divergences
 
-Three, each narrowing a silent failure. All are unreachable for a well-formed
-theme, so output stays identical for every theme Omarchy ships.
+None changes the output: each one reports what upstream passes over
+silently, so a theme gets the same files from both and its author hears about
+the mistakes.
 
-**A derivation from a non-color is skipped and reported.** Upstream feeds the
-value into the blend anyway and emits a malformed color. Here the key is left
-unset and a warning names it.
+**A shade derived from black is reported.** When the color a shade derives
+from is missing or not six hex digits, upstream blends from black: a theme
+without `red` gets `#333333` as `bright_red` and one without a usable
+`orange` gets `#000000` as `brown`. riso writes the same values and names
+the shade and its source.
 
 **Malformed keys and values are reported per line.** Upstream reports them too,
 but without a line number.
@@ -115,9 +120,25 @@ Warnings go to stderr so piped output stays clean.
 does and themes rely on the tolerance. A section header inside one is reported
 and skipped rather than parsed.
 
-The luminance threshold in step 10 is covered by unit tests only: every theme
-Omarchy ships states its mode explicitly, so the conformance suite never
-exercises that path.
+Every theme Omarchy ships states its mode explicitly, so `just conformance`
+never exercises the luminance threshold in step 11. The `paper` test vector
+does.
 
-Themes are rendered, not applied. Choosing a theme, reloading consumers, and
-restoring previous state are not implemented.
+## Applying a theme
+
+On an Omarchy session `riso theme set` does what `omarchy-theme-set` does
+after rendering, each step best effort:
+
+- the theme's backgrounds come from its own `backgrounds/` and, from 4.6,
+  from the packaged tree in `OMARCHY_PACKAGED_THEMES_PATH`
+  (`/usr/share/omarchy/themes` by default), which matters when
+  `OMARCHY_PATH` is a checkout; the theme's own files win
+- `mp4`, `m4v`, `mov`, `webm`, `mkv` and `avi` backgrounds are candidates,
+  because Omarchy plays them; on any other desktop only images are, unless
+  the configured `background-command` declares it plays videos
+- the shell is handed the palette and the background over IPC
+- the `omarchy-theme-set-*` and `omarchy-restart-*` retint steps run in
+  upstream's order, then `omarchy-hook theme-set <theme>`
+
+Intro videos, the icon sets rendered from `.svg.tpl` templates, generated
+backgrounds and the glass mode are not reproduced.
