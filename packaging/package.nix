@@ -6,6 +6,7 @@
   rustPlatform,
   installShellFiles,
   git,
+  curl,
 }:
 
 rustPlatform.buildRustPackage {
@@ -17,8 +18,12 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../Cargo.lock;
 
   nativeBuildInputs = [ installShellFiles ];
-  # The catalog tests drive a real git; the sandbox has none.
-  nativeCheckInputs = [ git ];
+  # The catalog tests drive a real git and curl; the sandbox has neither.
+  # At run time riso finds both on the user's PATH.
+  nativeCheckInputs = [
+    git
+    curl
+  ];
 
   postInstall = ''
     installManPage docs/riso.1
