@@ -233,3 +233,36 @@ fn update_reports_an_installed_theme_that_needs_trust_and_changes_nothing() {
         "{tokyo}"
     );
 }
+
+#[test]
+fn update_rechecks_an_installed_theme_even_when_its_origin_is_gone() {
+    let sb = Sandbox::new();
+    with_git(&sb);
+    let repo = sb.git_theme_repo("tokyo-night");
+    commit_file(&sb, &repo, "hyprlock.conf", NOT_ALLOWED[0].1);
+    let run = sb.riso(&[
+        "theme",
+        "install",
+        &format!("file://{}", repo.display()),
+        "--trust",
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let installed = sb
+        .home()
+        .join(".config/riso/themes/tokyo-night/hyprlock.conf");
+    let before = std::fs::read_to_string(&installed).expect("read");
+    std::fs::remove_dir_all(&repo).expect("the origin goes away");
+
+    let run = sb.riso(&["theme", "update", "-o", "json"]);
+
+    assert!(
+        !run.status.success(),
+        "a failed fetch must still fail the update"
+    );
+    let report: serde_json::Value = serde_json::from_str(&out(&run)).expect("json");
+    let row = &report[0];
+    assert_eq!(row["result"], "failed", "{row}");
+    let needs = row["needs_trust"].to_string();
+    assert!(needs.contains("hyprlock.conf"), "{row}");
+    assert_eq!(std::fs::read_to_string(&installed).expect("read"), before);
+}

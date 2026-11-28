@@ -456,9 +456,10 @@ fn update_one(
         Err(error) => {
             tally.failed += 1;
             voice.problem(theme, &format!("failed: {error}"), &error.to_string());
-            tally
-                .report
-                .push(serde_json::json!({ "theme": theme, "result": "failed" }));
+            // The fetch failing leaves the installed theme where it was, and
+            // theme set keeps applying it: it is held to the gate all the same.
+            let row = recheck(path, theme, "failed", voice, tally)?;
+            tally.report.push(row);
             return Ok(());
         }
     };
