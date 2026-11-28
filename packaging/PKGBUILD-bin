@@ -10,6 +10,7 @@ license=('MIT')
 options=('!debug')
 # git and curl are called at run time to install themes and plugins.
 depends=('glibc' 'gcc-libs' 'git' 'curl')
+optdepends=('mpvpaper: video wallpapers outside Omarchy')
 provides=('riso')
 conflicts=('riso')
 source=("riso-v$pkgver-x86_64-linux.tar.gz::$url/releases/download/v$pkgver/riso-v$pkgver-x86_64-linux.tar.gz"

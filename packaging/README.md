@@ -4,6 +4,13 @@
 at run time to install themes and plugins; everything else it needs is
 compiled in.
 
+[mpvpaper](https://github.com/GhostNaN/mpvpaper) is an optional
+requirement: riso works without it, and it is needed only for video
+wallpapers outside Omarchy. riso never ships it. The Arch packages list
+it in `optdepends`, since it is in the AUR. Debian,
+Ubuntu and Fedora do not package it, so the deb and rpm do not name it; on
+Nix it is `pkgs.mpvpaper`, which a user adds alongside riso.
+
 ## Arch
 
 From a release tag:

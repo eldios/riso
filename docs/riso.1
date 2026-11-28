@@ -147,8 +147,12 @@ for whatever draws the wallpaper; an empty value removes it) and
 (set it to
 .B true
 when that command plays videos, which makes them wallpapers on any
-desktop). For example, with
-.BR mpvpaper (1):
+desktop). Outside Omarchy, video wallpapers require
+.BR mpvpaper (1),
+an optional requirement:
+.B riso
+works without it, does not ship it, and needs nothing extra for images.
+For example:
 .RS
 .nf
 riso config set background\-command "pkill \-f '^[^ ]*mpvpaper '; mpvpaper \-f \-o 'no\-audio loop' ALL \e"\e$1\e""
@@ -374,6 +378,7 @@ exits 0 on success and 1 on failure. A theme that is missing, unsafe, or fails
 to render leaves the previous theme in place.
 .SH SEE ALSO
 .BR git (1),
-.BR curl (1)
+.BR curl (1),
+.BR mpvpaper (1)
 .SH BUGS
 Report at https://github.com/eldios/riso/issues

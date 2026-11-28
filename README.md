@@ -53,6 +53,8 @@ the files your desktop reads.
 - `git` and `curl` on the PATH: themes install and update through them.
 - `quickshell`, only for the `--gui` carousel; `--tui` works in any
   terminal.
+- `mpvpaper`, optional: only for [video wallpapers](#video-wallpapers)
+  outside Omarchy. riso works without it.
 - Each application reads its theme through one include line in its own
   config. Run `riso config check` after installing: it lists what is
   missing and the exact line each application needs; `riso config wire`
@@ -186,10 +188,13 @@ prose. `riso(1)` has the options; the handful worth keeping live in
 ## Video wallpapers
 
 riso keeps `current/background` pointing at the wallpaper and tells
-whatever draws it. Omarchy plays videos itself. Anywhere else, name a
-command to run on every change; it gets the file as `$1`. With
-[mpvpaper](https://github.com/GhostNaN/mpvpaper) on a wlroots
-compositor (Hyprland, Sway, niri):
+whatever draws it. Omarchy plays videos itself. Anywhere else, video
+wallpapers need [mpvpaper](https://github.com/GhostNaN/mpvpaper) on a
+wlroots compositor (Hyprland, Sway, niri). It is an optional
+requirement: riso works without it, and images need nothing extra.
+riso does not ship it; it is `mpvpaper` in the AUR and in nixpkgs,
+elsewhere build it from source. riso runs a command on every change,
+with the file as `$1`:
 
 ```bash
 riso config set background-command "pkill -f '^[^ ]*mpvpaper '; mpvpaper -f -o 'no-audio loop' ALL \"\$1\""
@@ -199,9 +204,9 @@ riso config set background-command-videos true
 `pkill -f` stops the previous player by its command line: the process
 name does not work where `mpvpaper` is a wrapper script, as on NixOS,
 and the pattern only matches a command that starts with `mpvpaper`, so
-the shell running the recipe is spared. The second line declares that the command plays videos, which makes
-`mp4`, `m4v`, `mov`, `webm`, `mkv` and `avi` files wallpapers on that
-desktop too. riso does not ship or depend on any player.
+the shell running the recipe is spared. The second line declares that
+the command plays videos, which makes `mp4`, `m4v`, `mov`, `webm`,
+`mkv` and `avi` files wallpapers on that desktop too.
 
 ## How a theme is put together
 
