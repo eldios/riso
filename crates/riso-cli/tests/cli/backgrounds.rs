@@ -118,3 +118,32 @@ fn a_configured_command_draws_every_change_and_unlocks_videos() {
     assert!(run.status.success(), "stderr: {}", err(&run));
     assert!(painted().ends_with("/2-loop; echo x.mp4"), "{}", painted());
 }
+
+#[test]
+fn a_failing_background_command_is_reported_with_its_status() {
+    let sb = Sandbox::new();
+    sb.real_bin("sh");
+    let run = sb.riso(&["config", "set", "background-command", "exit 42"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let dir = sb.theme("tokyo-night").join("backgrounds");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("1-still.png"), b"png").expect("write");
+
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(!run.status.success(), "theme set hid the failure");
+    assert!(
+        sb.state().join("current/theme/colors.toml").is_file(),
+        "the theme still applies"
+    );
+    for expected in ["background-command", "42"] {
+        assert!(
+            err(&run).contains(expected),
+            "no '{expected}' in: {}",
+            err(&run)
+        );
+    }
+
+    let run = sb.riso(&["backgrounds", "next"]);
+    assert!(!run.status.success(), "backgrounds next hid the failure");
+    assert!(err(&run).contains("42"), "stderr: {}", err(&run));
+}

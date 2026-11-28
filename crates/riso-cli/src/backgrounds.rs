@@ -137,7 +137,7 @@ pub(crate) fn set_background(
         if let Some(painter) = painter() {
             painter
                 .paint(&ProcessExecutor, &image)
-                .map_err(|e| format!("background-command: {e}"))?;
+                .map_err(|e| e.to_string())?;
         }
     }
     if !emit(output, &serde_json::json!({ "background": image }))? {

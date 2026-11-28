@@ -231,7 +231,12 @@ fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
             ),
         }
     }
-    Ok(())
+    // The theme is in place; the configured command failing is still a
+    // failure the exit status has to carry.
+    match applied.painter_error {
+        Some(error) => Err(error.to_string()),
+        None => Ok(()),
+    }
 }
 
 fn get(state: Option<PathBuf>, output: OutputFormat) -> Result<(), String> {

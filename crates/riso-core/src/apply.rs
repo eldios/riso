@@ -124,6 +124,9 @@ pub struct Applied {
     pub hooks_run: Vec<String>,
     /// What each plugin did.
     pub plugins: Vec<plugin::Applied>,
+    /// How the configured `background-command` failed, if it did. The
+    /// theme is in place either way; the caller decides what to report.
+    pub painter_error: Option<ReloadError>,
 }
 
 /// Apply `request.name`, in whole or in the parts the request names.
@@ -190,7 +193,7 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
                 .desktop
                 .set_background(exec, image, request.shell_config.as_deref());
             if let Some(painter) = &request.painter {
-                let _ = painter.paint(exec, image);
+                applied.painter_error = painter.paint(exec, image).err();
             }
         }
         request.desktop.post_apply(exec, &name);

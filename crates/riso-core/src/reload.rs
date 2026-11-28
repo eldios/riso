@@ -22,6 +22,15 @@ pub trait Executor {
     /// that are not running are the normal case, not a failure to report.
     fn run(&self, program: &str, args: &[String]) -> Result<(), ReloadError>;
 
+    /// Run `program` like `run`, but a non-zero exit is an error.
+    ///
+    /// For a command the user configured: its failure is theirs to hear
+    /// about. Output still goes nowhere, so a command that leaves a
+    /// process running cannot hold riso waiting on a pipe.
+    fn run_checked(&self, program: &str, args: &[String]) -> Result<(), ReloadError> {
+        self.run(program, args)
+    }
+
     /// Run `program` and return what it printed.
     ///
     /// Unlike `run`, a non-zero exit is an error here: a caller asking for
@@ -40,6 +49,20 @@ impl Executor for ProcessExecutor {
             .status()
             .map(|_| ())
             .map_err(|e| ReloadError::Spawn(program.to_owned(), e))
+    }
+
+    fn run_checked(&self, program: &str, args: &[String]) -> Result<(), ReloadError> {
+        let status = Command::new(program)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| ReloadError::Spawn(program.to_owned(), e))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(ReloadError::Failed(program.to_owned(), status.to_string()))
+        }
     }
 
     fn capture(&self, program: &str, args: &[String]) -> Result<String, ReloadError> {
