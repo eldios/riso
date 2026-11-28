@@ -13,8 +13,10 @@ Before proposing one:
 riso theme validate /path/to/theme
 ```
 
-must come back clean. Themes are data: the validator refuses scripts and
-anything else that would run on a user's machine. To get a theme listed,
+must come back clean. Themes are data: a theme carries its palette,
+images, videos, a licence and documentation, and the validator refuses
+any other file, along with scripts and anything else that would run on
+a user's machine. To get a theme listed,
 open a pull request against https://github.com/eldios/riso-themes adding
 it to `index.json`.
 
