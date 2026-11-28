@@ -1,7 +1,7 @@
 # Builds from an already-compiled binary, so the same artifact ships in every
 # package. Run `cargo build --release` first.
 Name:           riso
-Version:        0.8.0
+Version:        0.8.1
 Release:        1%{?dist}
 Summary:        Ricing framework for Linux desktops
 
@@ -33,6 +33,9 @@ install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_datadir}/doc/%{name}/READM
 %doc %{_datadir}/doc/%{name}/README.md
 
 %changelog
+* Sat Nov 28 2026 Emanuele Calo <me@lele.rip> - 0.8.1-1
+- validate no longer warns about a missing licence when the theme has one under another accepted name
+
 * Sat Nov 28 2026 Emanuele Calo <me@lele.rip> - 0.8.0-1
 - Track Omarchy 4.6: accent fallback, packaged backgrounds, new retint steps and the theme-set hook
 - Video wallpapers: played by Omarchy, or by a configured background-command (mpvpaper is an optional requirement)
