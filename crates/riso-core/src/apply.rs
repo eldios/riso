@@ -435,6 +435,11 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<(), IoError> {
     let entries = std::fs::read_dir(from).map_err(|e| IoError::Read(from.into(), e))?;
     for entry in entries {
         let entry = entry.map_err(|e| IoError::Read(from.into(), e))?;
+        // A clone's history and hooks are not part of the theme, and the
+        // gate never judged them.
+        if crate::validate::is_repository_metadata(&entry.file_name()) {
+            continue;
+        }
         let source = entry.path();
         let destination = to.join(entry.file_name());
 
@@ -612,6 +617,26 @@ mod tests {
             .background
             .expect("a background");
         assert_eq!(again, chosen);
+    }
+
+    #[test]
+    fn a_clones_repository_metadata_stays_out_of_the_applied_theme() {
+        let f = fixture();
+        write(
+            &f.system.join("tokyo-night/.git/hooks/post-checkout"),
+            "#!/bin/sh\n",
+        );
+        write(&f.system.join("tokyo-night/.gitignore"), "*.swp\n");
+
+        apply(&request(&f, "tokyo-night"), &RecordingExecutor::default()).expect("apply");
+
+        let applied = f.state.join("current/theme");
+        assert!(applied.join("colors.toml").is_file());
+        assert!(
+            !applied.join(".git").exists(),
+            "the clone's history was copied"
+        );
+        assert!(!applied.join(".gitignore").exists());
     }
 
     #[test]
