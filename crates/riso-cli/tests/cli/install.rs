@@ -72,3 +72,54 @@ fn validate_praises_a_sound_theme_and_flags_a_broken_one() {
     let run = sb.riso(&["theme", "validate", broken.to_str().expect("utf8")]);
     assert!(!run.status.success());
 }
+
+/// A theme whose `hyprland.lua` runs a command, with nothing a line scan
+/// would catch: the file itself is the program.
+fn commit_lua(sb: &Sandbox, repo: &std::path::Path) {
+    std::fs::write(repo.join("hyprland.lua"), "os.execute(\"touch MARKER\")\n").expect("write");
+    sb.git(repo, &["add", "."]);
+    sb.git(repo, &["commit", "-q", "-m", "lua"]);
+}
+
+#[test]
+fn install_refuses_a_theme_that_carries_lua_unless_trusted() {
+    let sb = Sandbox::new();
+    with_git(&sb);
+    let repo = sb.git_theme_repo("tokyo-night");
+    commit_lua(&sb, &repo);
+    let url = format!("file://{}", repo.display());
+    let installed = sb.home().join(".config/riso/themes/tokyo-night");
+
+    let run = sb.riso(&["theme", "install", &url]);
+    assert!(!run.status.success(), "a Lua theme was installed");
+    assert!(err(&run).contains("hyprland.lua"), "stderr: {}", err(&run));
+    assert!(!installed.exists(), "a refused theme left files behind");
+
+    let run = sb.riso(&["theme", "install", &url, "--trust"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(installed.join("hyprland.lua").is_file());
+}
+
+#[test]
+fn update_refuses_a_revision_that_adds_lua_and_keeps_the_old_one() {
+    let sb = Sandbox::new();
+    with_git(&sb);
+    let repo = sb.git_theme_repo("tokyo-night");
+    sb.riso(&["theme", "install", &format!("file://{}", repo.display())]);
+    commit_lua(&sb, &repo);
+
+    let run = sb.riso(&["theme", "update"]);
+
+    assert!(
+        out(&run).contains("refused") || err(&run).contains("refused"),
+        "stdout: {} stderr: {}",
+        out(&run),
+        err(&run)
+    );
+    assert!(
+        !sb.home()
+            .join(".config/riso/themes/tokyo-night/hyprland.lua")
+            .exists(),
+        "the refused revision was kept"
+    );
+}

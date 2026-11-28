@@ -74,7 +74,19 @@ prints nothing at all and leaves the verdict to the exit status, which
 is nonzero when any update failed or was refused.
 .TP
 .BI "theme validate " path
-Report anything that would make a theme unsafe to install.
+Report anything that would make a theme unsafe to install: executable
+files, directives that name a program to run or a file to pull in,
+symlinks, paths that leave the theme, and files whose format is a program
+or names one to launch (any
+.I .lua
+file, and
+.IR alacritty.toml ", " kitty.conf ", " ghostty.conf ", " foot.ini ),
+templates for them included.
+.B theme install
+and
+.B theme update
+refuse a theme with any of these unless given
+.BR \-\-trust .
 .TP
 .BI "theme remove " name
 Remove a theme

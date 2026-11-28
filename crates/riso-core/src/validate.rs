@@ -47,6 +47,15 @@ const BINARY_EXTENSIONS: &[&str] = &[
 /// A path or a directive quoted in prose cannot run.
 const DOC_EXTENSIONS: &[&str] = &["md", "markdown", "txt", "rst", "adoc"];
 
+/// Files whose format is a program, or lets the theme name one to launch.
+///
+/// Lua configs are code: Hyprland and Neovim run them. Each terminal config
+/// can set the command the terminal starts. No scan can make either safe,
+/// so a theme carrying one, or a template that renders one, needs the
+/// user's explicit trust. riso's own templates render these files instead.
+const CODE_EXTENSIONS: &[&str] = &["lua"];
+const CODE_FILE_NAMES: &[&str] = &["alacritty.toml", "kitty.conf", "ghostty.conf", "foot.ini"];
+
 /// Limits a catalog places on what it will carry.
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -70,6 +79,8 @@ impl Default for Limits {
 pub enum Finding {
     /// A file the filesystem would let you run.
     Runnable(PathBuf),
+    /// A file its consumer runs as code, or that names a program to launch.
+    Code(PathBuf),
     /// A directive that names a program to run or a file to pull in.
     Directive {
         path: PathBuf,
@@ -105,6 +116,7 @@ impl Finding {
         matches!(
             self,
             Self::Runnable(_)
+                | Self::Code(_)
                 | Self::Directive { .. }
                 | Self::EscapingPath { .. }
                 | Self::Symlink(_)
@@ -115,6 +127,10 @@ impl Finding {
     pub fn describe(&self) -> String {
         match self {
             Self::Runnable(path) => format!("{}: has the executable bit set", path.display()),
+            Self::Code(path) => format!(
+                "{}: its consumer runs it as code or launches what it names",
+                path.display()
+            ),
             Self::Directive {
                 path,
                 line,
@@ -202,6 +218,9 @@ fn walk(
         if is_runnable(&metadata) {
             findings.push(Finding::Runnable(relative(root, &path)));
         }
+        if is_code(&path) {
+            findings.push(Finding::Code(relative(root, &path)));
+        }
         if !is_binary(&path) && !is_documentation(&path) {
             scan(root, &path, findings)?;
         }
@@ -218,6 +237,21 @@ fn is_runnable(metadata: &std::fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn is_runnable(_metadata: &std::fs::Metadata) -> bool {
     false
+}
+
+/// A code file, or a template that renders one: `hyprland.lua.tpl` is
+/// judged as the `hyprland.lua` it becomes.
+fn is_code(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let rendered = name.strip_suffix(".tpl").unwrap_or(&name);
+    CODE_FILE_NAMES.contains(&rendered)
+        || Path::new(rendered)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| CODE_EXTENSIONS.contains(&ext))
 }
 
 fn is_binary(path: &Path) -> bool {
@@ -343,11 +377,19 @@ mod tests {
         validate(path, &Limits::default()).expect("validate")
     }
 
+    /// What the line scan found, leaving aside the files flagged whole.
+    fn scanned(path: &Path) -> Vec<Finding> {
+        findings(path)
+            .into_iter()
+            .filter(|f| !matches!(f, Finding::Code(_)))
+            .collect()
+    }
+
     #[test]
     fn a_plain_theme_passes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = theme(dir.path());
-        std::fs::write(path.join("ghostty.conf"), "background = #000000\n").expect("write");
+        std::fs::write(path.join("waybar.css"), "@define-color bg #000000;\n").expect("write");
 
         assert_eq!(findings(&path), vec![]);
     }
@@ -423,7 +465,7 @@ mod tests {
         )
         .expect("write");
 
-        assert_eq!(findings(&path), vec![], "directives are lowercase");
+        assert_eq!(scanned(&path), vec![], "directives are lowercase");
     }
 
     #[test]
@@ -465,7 +507,7 @@ mod tests {
         )
         .expect("write");
 
-        assert_eq!(findings(&path), vec![]);
+        assert_eq!(scanned(&path), vec![]);
     }
 
     #[test]
@@ -500,6 +542,60 @@ mod tests {
         assert!(words.contains(&"exec".to_owned()));
         assert!(words.contains(&"include".to_owned()));
         assert!(words.contains(&"source".to_owned()));
+    }
+
+    #[test]
+    fn a_lua_file_or_template_is_code_whatever_it_contains() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        // No directive a scan would catch: Lua runs code without one.
+        std::fs::write(path.join("hyprland.lua"), "local f = io.popen('id')\n").expect("write");
+        std::fs::write(path.join("neovim.LUA.tpl"), "return {}\n").expect("write");
+
+        let found = findings(&path);
+
+        assert!(found.contains(&Finding::Code(PathBuf::from("hyprland.lua"))));
+        assert!(found.contains(&Finding::Code(PathBuf::from("neovim.LUA.tpl"))));
+        assert!(found
+            .iter()
+            .all(|f| !matches!(f, Finding::Code(_)) || f.is_fatal()));
+    }
+
+    #[test]
+    fn a_terminal_config_is_code_because_it_names_what_the_terminal_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        for name in [
+            "alacritty.toml",
+            "kitty.conf",
+            "ghostty.conf.tpl",
+            "foot.ini",
+        ] {
+            std::fs::write(path.join(name), "\n").expect("write");
+        }
+
+        let code: Vec<Finding> = findings(&path)
+            .into_iter()
+            .filter(|f| matches!(f, Finding::Code(_)))
+            .collect();
+
+        assert_eq!(code.len(), 4, "{code:?}");
+    }
+
+    #[test]
+    fn a_name_that_only_resembles_a_code_file_is_data() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        for name in [
+            "lua-colors.toml",
+            "kitty.conf.md",
+            "waybar.css",
+            "btop.theme",
+        ] {
+            std::fs::write(path.join(name), "\n").expect("write");
+        }
+
+        assert!(findings(&path).is_empty(), "{:?}", findings(&path));
     }
 
     #[test]

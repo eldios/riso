@@ -30,8 +30,9 @@ the files your desktop reads.
   bars, notifiers, lockers, editors
 - Full-screen carousel (`--gui`) and terminal picker with image
   previews (`--tui`) for themes, wallpapers and the catalog
-- Themes are data, never code: executables, run directives, symlinks
-  and escaping paths are refused at install time
+- Themes are data, never code: executables, run directives, Lua and
+  terminal configs, symlinks and escaping paths are refused at install
+  time
 - Your configs stay yours: riso renders fragments your configs include,
   and `riso restore` puts back every byte it ever wrote over
 - Hyprland, Sway, niri and Omarchy recognized from the session; reads
@@ -242,7 +243,11 @@ format speaks. A format with no comments, JSON above all, gets none.
 A theme is data and `riso` enforces it. Executable files, directives
 that name a program to run, symlinks, and paths that climb out of the
 theme directory are all refused, on the client as well as in the
-catalog. A theme that arrives from a git URL never passed through a
+catalog. So are files whose format is itself a program or names one:
+Lua configs such as `hyprland.lua` or `neovim.lua`, and the terminal
+configs `alacritty.toml`, `kitty.conf`, `ghostty.conf` and `foot.ini`,
+or templates that render them. riso renders those from its own
+templates; `--trust` installs a theme that ships its own anyway. A theme that arrives from a git URL never passed through a
 catalog at all, which is exactly why the check runs twice.
 
 ## Themes
