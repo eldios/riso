@@ -142,3 +142,11 @@ after rendering, each step best effort:
 
 Intro videos, the icon sets rendered from `.svg.tpl` templates, generated
 backgrounds and the glass mode are not reproduced.
+
+Themes installed through riso pass a stricter gate than Omarchy's. For a
+theme installed from git, Omarchy stages everything except Lua files, the
+terminal configs and `vscode.json`. riso accepts only the palette, the
+`light.mode` marker, media, a licence and documentation unless the user
+passes `--trust`, because every other file is configuration some program
+reads, and that set grows with each release. The official themes in
+Omarchy's own tree are not installed this way and apply as they are.

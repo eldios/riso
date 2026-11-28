@@ -118,3 +118,105 @@ fn a_configured_command_draws_every_change_and_unlocks_videos() {
     assert!(run.status.success(), "stderr: {}", err(&run));
     assert!(painted().ends_with("/2-loop; echo x.mp4"), "{}", painted());
 }
+
+#[test]
+fn a_failing_background_command_is_reported_with_its_status() {
+    let sb = Sandbox::new();
+    sb.real_bin("sh");
+    let run = sb.riso(&["config", "set", "background-command", "exit 42"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let dir = sb.theme("tokyo-night").join("backgrounds");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("1-still.png"), b"png").expect("write");
+
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(!run.status.success(), "theme set hid the failure");
+    assert!(
+        sb.state().join("current/theme/colors.toml").is_file(),
+        "the theme still applies"
+    );
+    for expected in ["background-command", "42"] {
+        assert!(
+            err(&run).contains(expected),
+            "no '{expected}' in: {}",
+            err(&run)
+        );
+    }
+
+    let run = sb.riso(&["backgrounds", "next"]);
+    assert!(!run.status.success(), "backgrounds next hid the failure");
+    assert!(err(&run).contains("42"), "stderr: {}", err(&run));
+}
+
+#[test]
+fn a_desktop_that_cannot_be_told_does_not_stop_the_configured_command() {
+    let sb = Sandbox::new();
+    sb.real_bin("sh");
+    let run = sb.riso(&[
+        "config",
+        "set",
+        "background-command",
+        r#"printf %s "$1" > "$HOME/painted""#,
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let image = sb.write("wall.png", "png");
+    let state = sb.state();
+    // An Omarchy session whose shell wrapper is not installed.
+    let omarchy = sb.home().join("omarchy");
+
+    let run = sb.riso_env(
+        &[
+            "backgrounds",
+            "set",
+            image.to_str().expect("utf8"),
+            "--state",
+            state.to_str().expect("utf8"),
+        ],
+        "OMARCHY_PATH",
+        omarchy.to_str().expect("utf8"),
+    );
+
+    let painted = std::fs::read_to_string(sb.home().join("painted")).expect("painted");
+    assert_eq!(
+        painted,
+        image.to_str().expect("utf8"),
+        "the command did not run"
+    );
+    assert!(!run.status.success(), "the desktop failure was hidden");
+    assert!(err(&run).contains("omarchy-shell"), "stderr: {}", err(&run));
+}
+
+#[test]
+fn next_advances_when_the_state_dir_is_behind_a_symlink() {
+    let sb = Sandbox::new();
+    let real = sb.home().join("real-state");
+    std::fs::create_dir_all(&real).expect("mkdir");
+    let linked = sb.home().join("linked-state");
+    std::os::unix::fs::symlink(&real, &linked).expect("symlink");
+    let state = linked.to_str().expect("utf8");
+    let dir = sb.theme("tokyo-night").join("backgrounds");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("1-first.png"), b"png").expect("write");
+    std::fs::write(dir.join("2-second.png"), b"png").expect("write");
+    let run = sb.riso(&[
+        "theme",
+        "set",
+        "tokyo-night",
+        "--desktop",
+        "none",
+        "--no-reload",
+        "--state",
+        state,
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let showing = || std::fs::read_link(linked.join("current/background")).expect("link");
+
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let run = sb.riso(&["backgrounds", "next", "--no-reload", "--state", state]);
+        assert!(run.status.success(), "stderr: {}", err(&run));
+        seen.push(showing().file_name().expect("name").to_owned());
+    }
+
+    assert_eq!(seen, ["2-second.png", "1-first.png", "2-second.png"]);
+}

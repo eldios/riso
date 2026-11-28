@@ -35,27 +35,24 @@ pub fn run(what: What, purpose: Purpose, state: Option<std::path::PathBuf>) -> R
         Some(dir) => dir,
         None => crate::paths::default_state_dir()?,
     };
-    let rows = match what {
+    let rows = match &what {
         What::Themes => data::theme_rows(),
         What::Backgrounds => data::background_rows(&state),
-        What::Catalog => data::catalog_rows(
-            &riso_core::reload::ProcessExecutor,
-            crate::paths::DEFAULT_CATALOG,
-        ),
+        What::Catalog(url) => data::catalog_rows(&riso_core::reload::ProcessExecutor, url),
     };
     if rows.is_empty() {
-        return Err(match what {
+        return Err(match &what {
             What::Themes => "no themes installed".to_owned(),
             What::Backgrounds => "the current theme ships no backgrounds".to_owned(),
-            What::Catalog => "the catalog is empty or unreachable".to_owned(),
+            What::Catalog(_) => "the catalog is empty or unreachable".to_owned(),
         });
     }
-    let current = match what {
+    let current = match &what {
         What::Themes => data::current_theme(&state),
         What::Backgrounds => {
             data::current_background(&state).map(|p| p.to_string_lossy().into_owned())
         }
-        What::Catalog => None,
+        What::Catalog(_) => None,
     };
 
     // A terminal that answers the capability query gets real images; one
@@ -69,7 +66,7 @@ pub fn run(what: What, purpose: Purpose, state: Option<std::path::PathBuf>) -> R
         &picker,
         &rows,
         current.as_deref(),
-        what,
+        what.clone(),
         purpose,
     );
     ratatui::restore();
@@ -78,17 +75,17 @@ pub fn run(what: What, purpose: Purpose, state: Option<std::path::PathBuf>) -> R
         Exit::Quit => Ok(()),
         Exit::Chosen(value) => match purpose {
             Purpose::Browse => Ok(()),
-            Purpose::Apply => apply(what, &value, &state),
-            Purpose::Install => install(&value),
+            Purpose::Apply | Purpose::Install => apply(what, &value, &state),
         },
     }
 }
 
-/// Install a catalog pick through this same binary, gate and all.
-fn install(name: &str) -> Result<(), String> {
+/// Install a catalog pick through this same binary, gate and all, from
+/// the catalog it was picked in.
+fn install(name: &str, catalog: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let status = std::process::Command::new(exe)
-        .args(["theme", "install", name])
+        .args(["theme", "install", name, "--catalog", catalog])
         .status()
         .map_err(|e| e.to_string())?;
     status
@@ -132,8 +129,8 @@ impl Browse<'_> {
     }
 
     fn title(&self) -> &'static str {
-        match (self.what, self.purpose) {
-            (What::Catalog, _) => " riso - catalog ",
+        match (&self.what, self.purpose) {
+            (What::Catalog(_), _) => " riso - catalog ",
             (What::Themes, Purpose::Browse) => " riso - themes (browsing) ",
             (What::Themes, _) => " riso - themes ",
             (What::Backgrounds, Purpose::Browse) => " riso - backgrounds (browsing) ",
@@ -314,7 +311,7 @@ fn apply(what: What, value: &str, state: &std::path::Path) -> Result<(), String>
         What::Themes => ("RISO_CAROUSEL_APPLY", "theme"),
         What::Backgrounds => ("RISO_CAROUSEL_APPLY_BG", "backgrounds"),
         // Catalog picks install, and never through apply.
-        What::Catalog => return install(value),
+        What::Catalog(url) => return install(value, &url),
     };
 
     if let Ok(command) = std::env::var(env) {

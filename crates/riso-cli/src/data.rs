@@ -9,11 +9,12 @@ use riso_core::background::Media;
 use riso_core::catalog;
 
 /// What a picker browses.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum What {
     Themes,
     Backgrounds,
-    Catalog,
+    /// The catalog at this index URL.
+    Catalog(String),
 }
 
 /// What picking an entry does.
@@ -139,7 +140,7 @@ pub fn current_background(state: &Path) -> Option<PathBuf> {
 }
 
 /// `riso carousel-data`: the rows a picker reads, or what is current.
-pub(crate) fn run(what: &str, current: bool) -> Result<(), String> {
+pub(crate) fn run(what: &str, current: bool, catalog: &str) -> Result<(), String> {
     let state = crate::paths::default_state_dir()?;
     if current {
         match what {
@@ -158,10 +159,7 @@ pub(crate) fn run(what: &str, current: bool) -> Result<(), String> {
     }
     let rows = match what {
         "backgrounds" => background_rows(&state),
-        "catalog" => catalog_rows(
-            &riso_core::reload::ProcessExecutor,
-            crate::paths::DEFAULT_CATALOG,
-        ),
+        "catalog" => catalog_rows(&riso_core::reload::ProcessExecutor, catalog),
         _ => theme_rows(),
     };
     for row in rows {

@@ -63,12 +63,12 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
             gui,
             tui,
             into,
-            catalog: index_url,
+            catalog,
             name,
             trust,
         } => {
-            if let Some(picked) = pick(gui, tui, data::What::Catalog, data::Purpose::Install, &None)
-            {
+            let what = data::What::Catalog(catalog.url.clone());
+            if let Some(picked) = pick(gui, tui, what, data::Purpose::Install, &None) {
                 return picked;
             }
             let Some(source) = source else {
@@ -76,15 +76,15 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
                     "a theme name or git URL is needed, or --gui/--tui to browse".to_owned(),
                 );
             };
-            install(&source, into, &index_url, name, trust, output)
+            install(&source, into, &catalog.url, name, trust, output)
         }
         ThemeAction::Update {
             name,
             into,
-            catalog: index_url,
+            catalog,
             trust,
             quiet,
-        } => update(name, into, &index_url, trust, quiet, output),
+        } => update(name, into, &catalog.url, trust, quiet, output),
         ThemeAction::Validate { path, warn_only } => run_validate(&path, warn_only, output),
         ThemeAction::Remove { name, into } => remove(&name, into, output),
     }
@@ -231,7 +231,12 @@ fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
             ),
         }
     }
-    Ok(())
+    // The theme is in place; the configured command failing is still a
+    // failure the exit status has to carry.
+    match applied.painter_error {
+        Some(error) => Err(error.to_string()),
+        None => Ok(()),
+    }
 }
 
 fn get(state: Option<PathBuf>, output: OutputFormat) -> Result<(), String> {
@@ -356,7 +361,7 @@ fn install(
     if fatal > 0 && !trust {
         let _ = std::fs::remove_dir_all(&path);
         return Err(format!(
-            "'{name}' is not just data: {fatal} finding(s) make it unsafe, nothing was installed (--trust overrides)"
+            "'{name}' is not just data: {fatal} finding(s) make it unsafe, nothing was installed; --trust installs it anyway"
         ));
     }
     if fatal > 0 {
@@ -409,6 +414,8 @@ struct Tally {
     current: usize,
     skipped: usize,
     failed: usize,
+    /// Themes left as installed that only --trust would admit today.
+    untrusted: usize,
     report: Vec<serde_json::Value>,
 }
 
@@ -449,9 +456,10 @@ fn update_one(
         Err(error) => {
             tally.failed += 1;
             voice.problem(theme, &format!("failed: {error}"), &error.to_string());
-            tally
-                .report
-                .push(serde_json::json!({ "theme": theme, "result": "failed" }));
+            // The fetch failing leaves the installed theme where it was, and
+            // theme set keeps applying it: it is held to the gate all the same.
+            let row = recheck(path, theme, "failed", voice, tally)?;
+            tally.report.push(row);
             return Ok(());
         }
     };
@@ -459,12 +467,12 @@ fn update_one(
         catalog::Updated::NotAClone => {
             tally.skipped += 1;
             voice.say("not a git clone, skipped");
-            serde_json::json!({ "theme": theme, "result": "no git history" })
+            recheck(path, theme, "no git history", voice, tally)?
         }
         catalog::Updated::Current => {
             tally.current += 1;
             voice.say("already up to date");
-            serde_json::json!({ "theme": theme, "result": "up to date" })
+            recheck(path, theme, "up to date", voice, tally)?
         }
         catalog::Updated::Moved { from, to } => {
             voice.progress(&format!("validating {}... ", short(&to)));
@@ -474,8 +482,14 @@ fn update_one(
                 catalog::rollback(&ProcessExecutor, path, &from).map_err(|e| e.to_string())?;
                 voice.problem(
                     theme,
-                    &format!("refused ({fatal} finding(s)), kept {}", short(&from)),
-                    &format!("update refused ({fatal} finding(s)), kept {}", short(&from)),
+                    &format!(
+                        "refused ({fatal} finding(s)), kept {}; --trust accepts it",
+                        short(&from)
+                    ),
+                    &format!(
+                        "update refused ({fatal} finding(s)), kept {}; --trust accepts it",
+                        short(&from)
+                    ),
                 );
                 serde_json::json!({ "theme": theme, "result": "refused" })
             } else {
@@ -487,6 +501,35 @@ fn update_one(
     };
     tally.report.push(result);
     Ok(())
+}
+
+/// Hold a theme that did not move to today's gate, and report what only
+/// --trust would admit. It was installed under an older gate, or trusted
+/// then; nothing is removed or changed, and theme set keeps applying it.
+fn recheck(
+    path: &Path,
+    theme: &str,
+    result: &str,
+    voice: &Voice,
+    tally: &mut Tally,
+) -> Result<serde_json::Value, String> {
+    let findings = validate::validate(path, &Default::default()).map_err(|e| e.to_string())?;
+    let fatal: Vec<String> = findings
+        .iter()
+        .filter(|f| f.is_fatal())
+        .map(validate::Finding::describe)
+        .collect();
+    if !fatal.is_empty() {
+        tally.untrusted += 1;
+        for finding in &fatal {
+            voice.problem(
+                theme,
+                &format!("  needs --trust: {finding}"),
+                &format!("needs --trust: {finding}"),
+            );
+        }
+    }
+    Ok(serde_json::json!({ "theme": theme, "result": result, "needs_trust": fatal }))
 }
 
 fn update(
@@ -522,6 +565,7 @@ fn update(
         current: 0,
         skipped: 0,
         failed: 0,
+        untrusted: 0,
         report: Vec::new(),
     };
     for (i, path) in targets.iter().enumerate() {
@@ -538,8 +582,8 @@ fn update(
     }
 
     voice.say(&format!(
-        "{} updated, {} already current, {} skipped, {} failed",
-        tally.updated, tally.current, tally.skipped, tally.failed
+        "{} updated, {} already current, {} skipped, {} failed, {} need --trust",
+        tally.updated, tally.current, tally.skipped, tally.failed, tally.untrusted
     ));
     if !quiet && output != OutputFormat::Human {
         emit(output, &tally.report)?;
@@ -585,7 +629,7 @@ fn run_validate(path: &Path, warn_only: bool, output: OutputFormat) -> Result<()
     }
     if fatal > 0 && !warn_only {
         return Err(format!(
-            "{fatal} finding(s) make this theme unsafe to install"
+            "{fatal} finding(s) make this theme unsafe: theme install and theme update refuse it unless given --trust"
         ));
     }
     Ok(())

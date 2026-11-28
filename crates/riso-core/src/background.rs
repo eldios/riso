@@ -42,6 +42,9 @@ impl Media {
 /// Directory under the state tree holding one file per theme.
 const CHOICES_DIR: &str = "backgrounds";
 
+/// The configuration option a painter comes from, named in its errors.
+const COMMAND_OPTION: &str = "background-command";
+
 /// A command of the user's own that draws the wallpaper, from
 /// `background-command` in the configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,9 +70,10 @@ impl Painter {
     /// Hand `file` to the command.
     ///
     /// The path is passed as `$1`, never spliced into the command text, so
-    /// no file name can change what the shell runs.
+    /// no file name can change what the shell runs. A non-zero exit is an
+    /// error that names the option, not the shell running it.
     pub fn paint(&self, exec: &dyn Executor, file: &Path) -> Result<(), ReloadError> {
-        exec.run(
+        exec.run_checked(
             "sh",
             &[
                 "-c".to_owned(),
@@ -78,6 +82,10 @@ impl Painter {
                 file.to_string_lossy().into_owned(),
             ],
         )
+        .map_err(|error| match error {
+            ReloadError::Failed(_, why) => ReloadError::Failed(COMMAND_OPTION.to_owned(), why),
+            other => other,
+        })
     }
 }
 

@@ -2,10 +2,18 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use crate::output::OutputFormat;
 use crate::paths::DEFAULT_CATALOG;
+
+/// The catalog index, one option wherever riso reads the catalog.
+#[derive(Args, Clone)]
+pub(crate) struct CatalogArg {
+    /// Catalog index to read themes from
+    #[arg(long = "catalog", value_name = "URL", default_value = DEFAULT_CATALOG)]
+    pub(crate) url: String,
+}
 
 #[derive(Parser)]
 #[command(name = "riso", version, about = "Modular ricing framework")]
@@ -78,6 +86,8 @@ pub(crate) enum Command {
         /// Print what is current instead of the rows
         #[arg(long)]
         current: bool,
+        #[command(flatten)]
+        catalog: CatalogArg,
     },
 }
 
@@ -123,6 +133,8 @@ pub(crate) enum ConfigAction {
         /// omarchy, hyprland, sway, niri, none
         #[arg(long)]
         desktop: Option<String>,
+        #[command(flatten)]
+        catalog: CatalogArg,
     },
     /// Print one option's value
     #[command(visible_alias = "g")]
@@ -249,9 +261,8 @@ pub(crate) enum ThemeAction {
         /// Where to install; defaults to the user theme directory
         #[arg(long, value_name = "DIR")]
         into: Option<PathBuf>,
-        /// Catalog index to look the name up in
-        #[arg(long, value_name = "URL", default_value = DEFAULT_CATALOG)]
-        catalog: String,
+        #[command(flatten)]
+        catalog: CatalogArg,
         /// Install under this name instead of the one derived from the source
         #[arg(long)]
         name: Option<String>,
@@ -268,9 +279,8 @@ pub(crate) enum ThemeAction {
         /// Where themes were installed; defaults to the user theme directory
         #[arg(long, value_name = "DIR")]
         into: Option<PathBuf>,
-        /// Catalog index that pins revisions for the themes it carries
-        #[arg(long, value_name = "URL", default_value = DEFAULT_CATALOG)]
-        catalog: String,
+        #[command(flatten)]
+        catalog: CatalogArg,
         /// Keep an update the safety check would refuse
         #[arg(long)]
         trust: bool,

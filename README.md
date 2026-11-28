@@ -30,8 +30,9 @@ the files your desktop reads.
   bars, notifiers, lockers, editors
 - Full-screen carousel (`--gui`) and terminal picker with image
   previews (`--tui`) for themes, wallpapers and the catalog
-- Themes are data, never code: executables, run directives, symlinks
-  and escaping paths are refused at install time
+- Themes are data, never code: a theme installs untrusted only with
+  its palette, images, videos, licence and docs; anything else needs
+  `--trust`
 - Your configs stay yours: riso renders fragments your configs include,
   and `riso restore` puts back every byte it ever wrote over
 - Hyprland, Sway, niri and Omarchy recognized from the session; reads
@@ -239,10 +240,26 @@ format speaks. A format with no comments, JSON above all, gets none.
 
 ### Safety
 
-A theme is data and `riso` enforces it. Executable files, directives
-that name a program to run, symlinks, and paths that climb out of the
-theme directory are all refused, on the client as well as in the
-catalog. A theme that arrives from a git URL never passed through a
+A theme is data and `riso` enforces it, on the client as well as in
+the catalog. Without `--trust` a theme may carry only:
+
+- `colors.toml` and the `light.mode` marker, at its root
+- `preview.*` images at its root, and images and videos under
+  `backgrounds/`
+- a licence (`LICENSE`, `COPYING` and the like) and documentation
+  (`.md`, `.txt`, `.rst`, `.adoc`), with images under `docs/` and
+  `screenshots/`
+
+Any other file is refused by name: application configs and templates
+can make the program that reads them run something (a `hyprlock.conf`
+label, a Lua config, a terminal's `shell`), and the list of programs
+reading a theme's files keeps growing. riso renders those configs from
+its own templates; `--trust` installs a theme that ships its own
+anyway. Executable files, symlinks and paths that leave the theme are
+refused too, and repository metadata such as `.git` is never part of
+an applied theme. `theme update` checks every installed theme again and
+names the files that would need `--trust` today, without changing
+them. A theme that arrives from a git URL never passed through a
 catalog at all, which is exactly why the check runs twice.
 
 ## Themes
@@ -251,7 +268,9 @@ These two are the official themes. The catalog grows with community
 submissions: browse it at [catalog.riso.re](https://catalog.riso.re).
 It is a [static index](https://github.com/eldios/riso-themes) pointing
 at ordinary git repositories, so publishing a theme needs no account
-anywhere and installing one is a clone with a checksum.
+anywhere and installing one is a clone with a checksum. Every command
+that reads the catalog, the pickers included, takes `--catalog <URL>`
+to read another index instead.
 
 | | |
 | :---: | :---: |

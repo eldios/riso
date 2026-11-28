@@ -24,16 +24,18 @@ pub fn run(what: What, purpose: Purpose) -> Result<(), String> {
     riso_core::atomic::write_atomic(&base.join("shell.qml"), CAROUSEL_QML)
         .map_err(|e| e.to_string())?;
 
+    // Both run through `sh -c`, so every word riso puts there is quoted.
+    let exe = shell_quote(&exe);
     let (data, apply_env, default_apply, current) = match what {
         What::Backgrounds => (
-            "backgrounds",
+            "backgrounds".to_owned(),
             Some("RISO_CAROUSEL_APPLY_BG"),
             format!("{exe} backgrounds set"),
             "readlink -f \"${XDG_STATE_HOME:-$HOME/.local/state}/riso/current/background\""
                 .to_owned(),
         ),
         What::Themes => (
-            "themes",
+            "themes".to_owned(),
             Some("RISO_CAROUSEL_APPLY"),
             format!("{exe} theme set"),
             "cat \"${XDG_STATE_HOME:-$HOME/.local/state}/riso/current/theme.name\"".to_owned(),
@@ -41,12 +43,15 @@ pub fn run(what: What, purpose: Purpose) -> Result<(), String> {
         // Installing goes through this binary always: the machine's apply
         // wrapper carries themes to shells, which is not what a catalog
         // pick means.
-        What::Catalog => (
-            "catalog",
-            None,
-            format!("{exe} theme install"),
-            "true".to_owned(),
-        ),
+        What::Catalog(url) => {
+            let url = shell_quote(&url);
+            (
+                format!("catalog --catalog {url}"),
+                None,
+                format!("{exe} theme install --catalog {url}"),
+                "true".to_owned(),
+            )
+        }
     };
     let apply = match purpose {
         // Looking must not run anything: the pick lands on a no-op.
@@ -73,4 +78,25 @@ pub fn run(what: What, purpose: Purpose) -> Result<(), String> {
     } else {
         format!("could not run quickshell: {error}")
     })
+}
+
+/// `value` as one single-quoted shell word, whatever it contains.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_quote;
+
+    #[test]
+    fn quotes_a_value_into_one_inert_shell_word() {
+        let hostile = "https://x.test/i.json?a=1&b=$(id);'q'";
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf %s {}", shell_quote(hostile)))
+            .output()
+            .expect("sh");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), hostile);
+    }
 }
