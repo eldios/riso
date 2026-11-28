@@ -188,7 +188,7 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
                 .desktop
                 .set_background(exec, image, request.shell_config.as_deref());
         }
-        request.desktop.post_apply(exec);
+        request.desktop.post_apply(exec, &name);
     }
 
     if request.parts.hooks {
