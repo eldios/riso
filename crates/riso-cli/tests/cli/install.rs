@@ -183,3 +183,53 @@ fn validate_names_each_file_and_how_to_accept_it() {
     }
     assert!(said.contains("unless given --trust"), "{said}");
 }
+
+#[test]
+fn update_reports_an_installed_theme_that_needs_trust_and_changes_nothing() {
+    let sb = Sandbox::new();
+    with_git(&sb);
+    let repo = sb.git_theme_repo("tokyo-night");
+    commit_file(&sb, &repo, "hyprlock.conf", NOT_ALLOWED[0].1);
+    let url = format!("file://{}", repo.display());
+    let run = sb.riso(&["theme", "install", &url, "--trust"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    // Written by hand, never cloned: held to the same gate.
+    let own = sb.home().join(".config/riso/themes/handmade");
+    std::fs::create_dir_all(&own).expect("mkdir");
+    std::fs::write(own.join("colors.toml"), "background = \"#000000\"\n").expect("write");
+    std::fs::write(own.join("kitty.conf"), "shell sh\n").expect("write");
+
+    let run = sb.riso(&["theme", "update"]);
+
+    assert!(
+        run.status.success(),
+        "a recheck failed the update: {}",
+        err(&run)
+    );
+    let said = format!("{}{}", out(&run), err(&run));
+    says_all(&said, "hyprlock.conf", &["tokyo-night", "needs --trust"]);
+    says_all(&said, "kitty.conf", &["handmade", "2 need --trust"]);
+    let themes = sb.home().join(".config/riso/themes");
+    assert!(
+        themes.join("tokyo-night/hyprlock.conf").is_file(),
+        "removed a file"
+    );
+    assert!(
+        themes.join("handmade/kitty.conf").is_file(),
+        "removed a file"
+    );
+
+    let run = sb.riso(&["theme", "update", "-o", "json"]);
+    let report: serde_json::Value = serde_json::from_str(&out(&run)).expect("json");
+    let tokyo = report
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|row| row["theme"] == "tokyo-night")
+        .expect("tokyo-night row");
+    assert_eq!(
+        tokyo["needs_trust"].as_array().map(Vec::len),
+        Some(1),
+        "{tokyo}"
+    );
+}

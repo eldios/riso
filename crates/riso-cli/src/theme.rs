@@ -414,6 +414,8 @@ struct Tally {
     current: usize,
     skipped: usize,
     failed: usize,
+    /// Themes left as installed that only --trust would admit today.
+    untrusted: usize,
     report: Vec<serde_json::Value>,
 }
 
@@ -464,12 +466,12 @@ fn update_one(
         catalog::Updated::NotAClone => {
             tally.skipped += 1;
             voice.say("not a git clone, skipped");
-            serde_json::json!({ "theme": theme, "result": "no git history" })
+            recheck(path, theme, "no git history", voice, tally)?
         }
         catalog::Updated::Current => {
             tally.current += 1;
             voice.say("already up to date");
-            serde_json::json!({ "theme": theme, "result": "up to date" })
+            recheck(path, theme, "up to date", voice, tally)?
         }
         catalog::Updated::Moved { from, to } => {
             voice.progress(&format!("validating {}... ", short(&to)));
@@ -498,6 +500,35 @@ fn update_one(
     };
     tally.report.push(result);
     Ok(())
+}
+
+/// Hold a theme that did not move to today's gate, and report what only
+/// --trust would admit. It was installed under an older gate, or trusted
+/// then; nothing is removed or changed, and theme set keeps applying it.
+fn recheck(
+    path: &Path,
+    theme: &str,
+    result: &str,
+    voice: &Voice,
+    tally: &mut Tally,
+) -> Result<serde_json::Value, String> {
+    let findings = validate::validate(path, &Default::default()).map_err(|e| e.to_string())?;
+    let fatal: Vec<String> = findings
+        .iter()
+        .filter(|f| f.is_fatal())
+        .map(validate::Finding::describe)
+        .collect();
+    if !fatal.is_empty() {
+        tally.untrusted += 1;
+        for finding in &fatal {
+            voice.problem(
+                theme,
+                &format!("  needs --trust: {finding}"),
+                &format!("needs --trust: {finding}"),
+            );
+        }
+    }
+    Ok(serde_json::json!({ "theme": theme, "result": result, "needs_trust": fatal }))
 }
 
 fn update(
@@ -533,6 +564,7 @@ fn update(
         current: 0,
         skipped: 0,
         failed: 0,
+        untrusted: 0,
         report: Vec::new(),
     };
     for (i, path) in targets.iter().enumerate() {
@@ -549,8 +581,8 @@ fn update(
     }
 
     voice.say(&format!(
-        "{} updated, {} already current, {} skipped, {} failed",
-        tally.updated, tally.current, tally.skipped, tally.failed
+        "{} updated, {} already current, {} skipped, {} failed, {} need --trust",
+        tally.updated, tally.current, tally.skipped, tally.failed, tally.untrusted
     ));
     if !quiet && output != OutputFormat::Human {
         emit(output, &tally.report)?;
