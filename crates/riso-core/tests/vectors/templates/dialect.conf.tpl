@@ -1,0 +1,15 @@
+plain={{ background }} {{ foreground }} {{ accent }}
+legacy={{ bg }} {{ fg }} {{ dark_bg }}
+ansi={{ color0 }} {{ color4 }} {{ color8 }} {{ color15 }}
+derived={{ bright_red }} {{ dark_background }} {{ darker_background }} {{ brown }}
+fallbacks={{ cursor }} {{ selection }} {{ selection_foreground }} {{ orange }} {{ purple }}
+mode={{ mode }} {{ theme_type }}
+strip={{ accent_strip }} {{ background_strip }}
+rgb={{ red_rgb }} {{ accent_rgb }}
+mix={{ mix background foreground 20% }} {{ mix background red 0.5 }} {{ mix accent foreground 35% }}
+mix_strip={{ mix_strip accent foreground 35% }}
+mix_rgb={{ mix_rgb blue background 8% }}
+hypr={{ hypr_gradient hyprland_active_border accent }}
+hypr_fallback={{ hypr_gradient hyprland_inactive_border rgba(595959aa) }}
+start={{ gradient_start hyprland_active_border accent }}
+shell={{ shell_gradient hyprland_active_border foreground }}

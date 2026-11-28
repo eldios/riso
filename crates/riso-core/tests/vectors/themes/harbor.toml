@@ -1,0 +1,13 @@
+# Semantic names only: accent stated, the bright shades derived.
+background = "#16202a"
+foreground = "#c9d4de"
+accent = "#e0a458"
+red = "#d0605e"
+green = "#7fb07a"
+yellow = "#d9b45b"
+blue = "#5d8fc9"
+magenta = "#a77bc0"
+cyan = "#5fb3b3"
+muted = "#4a5866"
+selection_background = "#2b3a48"
+hyprland_active_border = "accent magenta 45deg"
