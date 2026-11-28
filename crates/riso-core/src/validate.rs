@@ -50,11 +50,18 @@ const DOC_EXTENSIONS: &[&str] = &["md", "markdown", "txt", "rst", "adoc"];
 /// Files whose format is a program, or lets the theme name one to launch.
 ///
 /// Lua configs are code: Hyprland and Neovim run them. Each terminal config
-/// can set the command the terminal starts. No scan can make either safe,
-/// so a theme carrying one, or a template that renders one, needs the
-/// user's explicit trust. riso's own templates render these files instead.
+/// can set the command the terminal starts, and Omarchy installs the editor
+/// extension a `vscode.json` names. No scan can make these safe, so a theme
+/// carrying one, or a template that renders one, needs the user's explicit
+/// trust. riso's own templates render these files instead.
 const CODE_EXTENSIONS: &[&str] = &["lua"];
-const CODE_FILE_NAMES: &[&str] = &["alacritty.toml", "kitty.conf", "ghostty.conf", "foot.ini"];
+const CODE_FILE_NAMES: &[&str] = &[
+    "alacritty.toml",
+    "kitty.conf",
+    "ghostty.conf",
+    "foot.ini",
+    "vscode.json",
+];
 
 /// Limits a catalog places on what it will carry.
 #[derive(Debug, Clone)]
@@ -79,7 +86,8 @@ impl Default for Limits {
 pub enum Finding {
     /// A file the filesystem would let you run.
     Runnable(PathBuf),
-    /// A file its consumer runs as code, or that names a program to launch.
+    /// A file its consumer runs as code, or that names a program to launch
+    /// or an extension to install.
     Code(PathBuf),
     /// A directive that names a program to run or a file to pull in.
     Directive {
@@ -128,7 +136,7 @@ impl Finding {
         match self {
             Self::Runnable(path) => format!("{}: has the executable bit set", path.display()),
             Self::Code(path) => format!(
-                "{}: its consumer runs it as code or launches what it names",
+                "{}: its consumer runs it as code, or launches or installs what it names",
                 path.display()
             ),
             Self::Directive {
@@ -484,7 +492,7 @@ mod tests {
         )
         .expect("write");
 
-        assert_eq!(findings(&path), vec![], "quoted strings cannot run");
+        assert_eq!(scanned(&path), vec![], "quoted strings cannot run");
     }
 
     #[test]
@@ -580,6 +588,23 @@ mod tests {
             .collect();
 
         assert_eq!(code.len(), 4, "{code:?}");
+    }
+
+    #[test]
+    fn an_editor_theme_descriptor_is_code_because_it_names_an_extension() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        std::fs::write(
+            path.join("vscode.json"),
+            "{\"name\":\"Probe\",\"extension\":\"review.placeholder\"}\n",
+        )
+        .expect("write");
+        std::fs::write(path.join("VSCode.json.tpl"), "{}\n").expect("write");
+
+        let found = findings(&path);
+
+        assert!(found.contains(&Finding::Code(PathBuf::from("vscode.json"))));
+        assert!(found.contains(&Finding::Code(PathBuf::from("VSCode.json.tpl"))));
     }
 
     #[test]

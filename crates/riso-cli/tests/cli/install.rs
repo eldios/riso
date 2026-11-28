@@ -76,9 +76,63 @@ fn validate_praises_a_sound_theme_and_flags_a_broken_one() {
 /// A theme whose `hyprland.lua` runs a command, with nothing a line scan
 /// would catch: the file itself is the program.
 fn commit_lua(sb: &Sandbox, repo: &std::path::Path) {
-    std::fs::write(repo.join("hyprland.lua"), "os.execute(\"touch MARKER\")\n").expect("write");
+    commit_file(sb, repo, "hyprland.lua", "os.execute(\"touch MARKER\")\n");
+}
+
+fn commit_file(sb: &Sandbox, repo: &std::path::Path, name: &str, contents: &str) {
+    std::fs::write(repo.join(name), contents).expect("write");
     sb.git(repo, &["add", "."]);
-    sb.git(repo, &["commit", "-q", "-m", "lua"]);
+    sb.git(repo, &["commit", "-q", "-m", name]);
+}
+
+/// A descriptor naming an editor extension for Omarchy to install.
+const VSCODE_PROBE: &str = "{\"name\":\"Probe\",\"extension\":\"review.placeholder\"}\n";
+
+#[test]
+fn install_refuses_a_vscode_descriptor_unless_trusted() {
+    let sb = Sandbox::new();
+    with_git(&sb);
+    let repo = sb.git_theme_repo("tokyo-night");
+    commit_file(&sb, &repo, "vscode.json", VSCODE_PROBE);
+    let url = format!("file://{}", repo.display());
+    let installed = sb.home().join(".config/riso/themes/tokyo-night");
+
+    let run = sb.riso(&["theme", "install", &url]);
+    assert!(!run.status.success(), "a vscode.json theme was installed");
+    for expected in ["vscode.json", "--trust"] {
+        assert!(
+            err(&run).contains(expected),
+            "no '{expected}' in: {}",
+            err(&run)
+        );
+    }
+    assert!(!installed.exists(), "a refused theme left files behind");
+
+    let run = sb.riso(&["theme", "install", &url, "--trust"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(installed.join("vscode.json").is_file());
+}
+
+#[test]
+fn update_refuses_a_revision_that_adds_a_vscode_descriptor() {
+    let sb = Sandbox::new();
+    with_git(&sb);
+    let repo = sb.git_theme_repo("tokyo-night");
+    sb.riso(&["theme", "install", &format!("file://{}", repo.display())]);
+    commit_file(&sb, &repo, "vscode.json", VSCODE_PROBE);
+
+    let run = sb.riso(&["theme", "update"]);
+
+    let said = format!("{}{}", out(&run), err(&run));
+    for expected in ["vscode.json", "refused", "--trust"] {
+        assert!(said.contains(expected), "no '{expected}' in: {said}");
+    }
+    assert!(
+        !sb.home()
+            .join(".config/riso/themes/tokyo-night/vscode.json")
+            .exists(),
+        "the refused revision was kept"
+    );
 }
 
 #[test]
@@ -143,7 +197,7 @@ fn validate_names_each_code_file_and_how_to_accept_it() {
     for expected in [
         "kitty.conf",
         "hyprland.lua",
-        "launches what it names",
+        "installs what it names",
         "--trust",
     ] {
         assert!(said.contains(expected), "no '{expected}' in: {said}");
