@@ -177,7 +177,14 @@ exit with an error, after the rest of the change is in place) and
 (set it to
 .B true
 when that command plays videos, which makes them wallpapers on any
-desktop). Outside Omarchy, video wallpapers require
+desktop, and hands it the loop of an image that has one: a video under
+the image's name in the
+.I loops/
+directory beside it, such as
+.I backgrounds/loops/1-road.mp4
+for
+.IR backgrounds/1-road.png ;
+the current background and the remembered choice keep naming the image). Outside Omarchy, video wallpapers require
 .BR mpvpaper (1),
 an optional requirement:
 .B riso
@@ -213,8 +220,9 @@ configs and files where an automatic edit could clash, showing the
 line to place by hand instead. On a declaratively managed system
 (NixOS is detected; RISO_DECLARATIVE=1 declares any other) nothing is
 ever edited: every line is only shown, to carry into the system
-configuration. A lua Hyprland config gets a dofile
-line for the hyprland.lua fragment riso renders from the palette.
+configuration. A hyprlang Hyprland config gets a source line for the
+hyprland.conf fragment, a lua one a dofile line for hyprland.lua; riso
+renders both from the palette into its state directory.
 Noctalia is wired by a symlink instead of a line: its palettes
 directory gets riso.json pointing at the fragment, and every apply
 tells a running Noctalia to re-read it and to take the wallpaper.

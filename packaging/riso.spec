@@ -36,6 +36,8 @@ install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_datadir}/doc/%{name}/READM
 * Sat Nov 28 2026 Emanuele Calo <me@lele.rip> - 0.8.1-1
 - validate no longer warns about a missing licence when the theme has one under another accepted name
 - the Nix package builds again: its tests get the curl they call
+- a background command that plays videos gets an image's loop from backgrounds/loops/ in its place
+- theme set renders hyprland.conf with the theme's border colors for hyprlang configs
 
 * Sat Nov 28 2026 Emanuele Calo <me@lele.rip> - 0.8.0-1
 - Track Omarchy 4.6: accent fallback, packaged backgrounds, new retint steps and the theme-set hook

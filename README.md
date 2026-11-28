@@ -209,6 +209,12 @@ the shell running the recipe is spared. The second line declares that
 the command plays videos, which makes `mp4`, `m4v`, `mov`, `webm`,
 `mkv` and `avi` files wallpapers on that desktop too.
 
+A theme can pair an image with a loop under the same name:
+`backgrounds/1-road.png` and `backgrounds/loops/1-road.mp4`. When the
+command plays videos, it gets the loop in the image's place. The
+current background, `riso backgrounds get` and the choice remembered
+for the theme keep naming the image.
+
 ## How a theme is put together
 
 Four layers decide any given file, strongest first:

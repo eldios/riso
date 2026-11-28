@@ -63,12 +63,16 @@ appear anywhere a color may. Each consumer needs a different spelling:
 | Token | Renders |
 |---|---|
 | `{{ hypr_gradient border accent }}` | `{ colors = { "rgba(33ccffee)", "rgba(00ff99ee)" }, angle = 45 }` |
+| `{{ hyprlang_gradient border accent }}` | `rgba(33ccffee) rgba(00ff99ee) 45deg` |
 | `{{ shell_gradient border accent }}` | `rgba(33ccffee) rgba(00ff99ee) 45deg` |
 | `{{ gradient_start border accent }}` | `#33ccff` |
 
 The second argument is a fallback, tried first as another palette key and then
 taken literally. For a single color, `hypr_gradient` emits a quoted string
 rather than a table, because Hyprland's Lua config expects a string there.
+`hyprlang_gradient` is riso's own, for the built-in `hyprland.conf`: hyprlang
+has no `#` spelling, so `#rrggbb` becomes `rgb(rrggbb)` and `#rrggbbaa`
+becomes `rgba(rrggbbaa)`.
 
 ## Palette resolution
 
@@ -139,6 +143,11 @@ after rendering, each step best effort:
 - the shell is handed the palette and the background over IPC
 - the `omarchy-theme-set-*` and `omarchy-restart-*` retint steps run in
   upstream's order, then `omarchy-hook theme-set <theme>`
+
+Loops in `backgrounds/loops/` arrive with the theme and are left to the shell,
+which plays them in their image's place. Elsewhere a `background-command` that
+plays videos gets an image's loop instead of the image; the background link
+and the remembered choice keep naming the image, as on Omarchy.
 
 Intro videos, the icon sets rendered from `.svg.tpl` templates, generated
 backgrounds and the glass mode are not reproduced.
