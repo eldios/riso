@@ -170,7 +170,7 @@ pub fn validate(theme_dir: &Path, limits: &Limits) -> Result<Vec<Finding>, IoErr
     if !theme_dir.join("colors.toml").is_file() {
         findings.push(Finding::NoPalette);
     }
-    if limits.require_license && !has_license(theme_dir) {
+    if limits.require_license && !has_license(theme_dir)? {
         findings.push(Finding::NoLicense);
     }
 
@@ -183,10 +183,13 @@ pub fn validate(theme_dir: &Path, limits: &Limits) -> Result<Vec<Finding>, IoErr
     Ok(findings)
 }
 
-fn has_license(dir: &Path) -> bool {
-    ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"]
-        .iter()
-        .any(|name| dir.join(name).is_file())
+/// A top-level file under any name `is_licence` admits.
+fn has_license(dir: &Path) -> Result<bool, IoError> {
+    let entries = std::fs::read_dir(dir).map_err(|e| IoError::Read(dir.into(), e))?;
+    Ok(entries.filter_map(Result::ok).any(|entry| {
+        is_licence(&entry.file_name().to_string_lossy().to_ascii_lowercase())
+            && entry.path().is_file()
+    }))
 }
 
 fn walk(
@@ -661,6 +664,36 @@ mod tests {
         std::fs::write(path.join("LICENSE.lua.tpl"), "return {}\n").expect("write");
 
         assert_eq!(not_allowed(&path), [PathBuf::from("LICENSE.lua.tpl")]);
+    }
+
+    #[test]
+    fn any_admitted_licence_name_satisfies_the_licence_check() {
+        for name in ["LICENSE-MIT", "COPYING.txt", "Licence.md", "license"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = theme(dir.path());
+            std::fs::rename(path.join("LICENSE"), path.join(name)).expect("rename");
+
+            assert_eq!(findings(&path), [], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_licence_does_not_satisfy_the_licence_check() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        std::fs::remove_file(path.join("LICENSE")).expect("remove");
+        std::fs::write(path.join("LICENSE.lua.tpl"), "return {}\n").expect("write");
+        std::fs::write(path.join("LICENSE.sh"), "true\n").expect("write");
+
+        let found = findings(&path);
+        assert!(found.contains(&Finding::NoLicense));
+        assert_eq!(
+            not_allowed(&path),
+            [
+                PathBuf::from("LICENSE.lua.tpl"),
+                PathBuf::from("LICENSE.sh")
+            ]
+        );
     }
 
     #[test]
