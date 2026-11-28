@@ -279,11 +279,17 @@ fn is_allowed(relative: &Path) -> bool {
     }
 }
 
-/// `LICENSE`, `LICENCE.md`, `COPYING`, `LICENSE-MIT` and the like.
+/// `LICENSE`, `LICENCE.md`, `COPYING`, `LICENSE-MIT` and the like: a
+/// licence name with no extension, or a documentation one. Anything more,
+/// `LICENSE.lua.tpl` say, is not a licence.
 fn is_licence(lowercase_name: &str) -> bool {
+    let (base, extension) = lowercase_name
+        .split_once('.')
+        .unwrap_or((lowercase_name, ""));
     ["license", "licence", "copying"]
         .iter()
-        .any(|stem| lowercase_name.starts_with(stem))
+        .any(|stem| base.starts_with(stem))
+        && (extension.is_empty() || DOC_EXTENSIONS.contains(&extension))
 }
 
 fn is_binary(path: &Path) -> bool {
@@ -643,6 +649,18 @@ mod tests {
             .iter()
             .filter(|f| matches!(f, Finding::NotAllowed(_)))
             .all(Finding::is_fatal));
+    }
+
+    #[test]
+    fn a_licence_name_does_not_admit_another_kind_of_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        for name in ["LICENSE-MIT", "COPYING.txt", "Licence.md"] {
+            std::fs::write(path.join(name), "MIT\n").expect("write");
+        }
+        std::fs::write(path.join("LICENSE.lua.tpl"), "return {}\n").expect("write");
+
+        assert_eq!(not_allowed(&path), [PathBuf::from("LICENSE.lua.tpl")]);
     }
 
     #[test]
