@@ -50,7 +50,10 @@ fn set(
 
 fn next(state: Option<PathBuf>, no_reload: bool, output: OutputFormat) -> Result<(), String> {
     let state = state_or_default(state)?;
-    let images = background::candidates(&[state.join("current/theme/backgrounds")]);
+    let images = background::candidates(
+        &[state.join("current/theme/backgrounds")],
+        Desktop::detect().media(),
+    );
     let showing = background::current(&state.join("current/background"));
     let Some(chosen) = background::next(&images, showing.as_deref()) else {
         return Err("the current theme ships no backgrounds".to_owned());

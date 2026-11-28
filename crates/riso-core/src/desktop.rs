@@ -4,6 +4,7 @@
 //! that knowledge in one enum is what stops the rest of riso from assuming a
 //! particular desktop is running.
 
+use crate::background::Media;
 use crate::reload::{base64, Executor, ReloadError};
 
 /// The desktops riso knows how to notify.
@@ -54,6 +55,17 @@ impl Desktop {
             "niri" => Some(Self::Niri),
             "none" => Some(Self::None),
             _ => None,
+        }
+    }
+
+    /// What this desktop can show as a wallpaper.
+    ///
+    /// Omarchy plays videos in its own background daemon; elsewhere riso
+    /// knows of nothing that would.
+    pub fn media(self) -> Media {
+        match self {
+            Self::Omarchy => Media::ImagesAndVideos,
+            Self::Hyprland | Self::Sway | Self::Niri | Self::None => Media::Images,
         }
     }
 

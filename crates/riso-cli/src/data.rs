@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use riso_core::background::Media;
 use riso_core::catalog;
 
 /// What a picker browses.
@@ -40,7 +41,7 @@ pub fn theme_preview(theme: &Path) -> Option<PathBuf> {
             return Some(candidate);
         }
     }
-    riso_core::background::candidates(&[theme.join("backgrounds")])
+    riso_core::background::candidates(&[theme.join("backgrounds")], Media::Images)
         .into_iter()
         .next()
 }
@@ -60,7 +61,9 @@ pub fn theme_rows() -> Vec<Row> {
 
 /// The current theme's wallpapers, one row each; the image is its own preview.
 pub fn background_rows(state: &Path) -> Vec<Row> {
-    riso_core::background::candidates(&[state.join("current/theme/backgrounds")])
+    // Rows carry their file as the preview, and a picker cannot show a
+    // video as one.
+    riso_core::background::candidates(&[state.join("current/theme/backgrounds")], Media::Images)
         .into_iter()
         .map(|image| Row {
             label: image

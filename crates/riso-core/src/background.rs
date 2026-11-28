@@ -9,32 +9,52 @@ use std::path::{Path, PathBuf};
 use crate::error::IoError;
 
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "webp"];
+const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "webm", "mkv", "avi"];
+
+/// Which kinds of file may become the wallpaper.
+///
+/// A video is only a candidate where something on the desktop can play it;
+/// anywhere else it would leave the screen blank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Media {
+    Images,
+    ImagesAndVideos,
+}
+
+impl Media {
+    /// Whether `path` is a file of a kind this allows.
+    pub fn accepts(self, path: &Path) -> bool {
+        has_extension(path, IMAGE_EXTENSIONS) || (self == Self::ImagesAndVideos && is_video(path))
+    }
+}
 
 /// Directory under the state tree holding one file per theme.
 const CHOICES_DIR: &str = "backgrounds";
 
-/// Images available for a theme, sorted, from every directory that has any.
-pub fn candidates(dirs: &[PathBuf]) -> Vec<PathBuf> {
-    let mut images: Vec<PathBuf> = dirs
+/// Wallpapers available for a theme, sorted, from every directory that has
+/// any.
+pub fn candidates(dirs: &[PathBuf], media: Media) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = dirs
         .iter()
         .filter_map(|dir| std::fs::read_dir(dir).ok())
         .flatten()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.is_file() && is_image(path))
+        .filter(|path| path.is_file() && media.accepts(path))
         .collect();
-    images.sort();
-    images
+    found.sort();
+    found
 }
 
-fn is_image(path: &Path) -> bool {
+/// Whether `path` names a video by its extension.
+pub fn is_video(path: &Path) -> bool {
+    has_extension(path, VIDEO_EXTENSIONS)
+}
+
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| {
-            let lowered = ext.to_ascii_lowercase();
-            IMAGE_EXTENSIONS.contains(&lowered.as_str())
-        })
-        .unwrap_or(false)
+        .is_some_and(|ext| extensions.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
 /// The image to show next, given what is showing now.
@@ -130,7 +150,10 @@ mod tests {
         touch(&dir.path().join("user/c.JPEG"));
         touch(&dir.path().join("theme/notes.txt"));
 
-        let found = candidates(&[dir.path().join("theme"), dir.path().join("user")]);
+        let found = candidates(
+            &[dir.path().join("theme"), dir.path().join("user")],
+            Media::Images,
+        );
 
         let names: Vec<String> = found
             .iter()
@@ -142,7 +165,20 @@ mod tests {
     #[test]
     fn a_missing_directory_contributes_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(candidates(&[dir.path().join("absent")]).is_empty());
+        assert!(candidates(&[dir.path().join("absent")], Media::Images).is_empty());
+    }
+
+    #[test]
+    fn offers_videos_only_where_they_can_be_played() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        touch(&dir.path().join("a.png"));
+        for name in ["b.mp4", "c.M4V", "d.mov", "e.webm", "f.mkv", "g.avi"] {
+            touch(&dir.path().join(name));
+        }
+        let dirs = [dir.path().to_path_buf()];
+
+        assert_eq!(candidates(&dirs, Media::Images).len(), 1);
+        assert_eq!(candidates(&dirs, Media::ImagesAndVideos).len(), 7);
     }
 
     #[test]
