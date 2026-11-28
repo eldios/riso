@@ -92,7 +92,13 @@ fn install_refuses_a_theme_that_carries_lua_unless_trusted() {
 
     let run = sb.riso(&["theme", "install", &url]);
     assert!(!run.status.success(), "a Lua theme was installed");
-    assert!(err(&run).contains("hyprland.lua"), "stderr: {}", err(&run));
+    for expected in ["hyprland.lua", "runs it as code", "--trust"] {
+        assert!(
+            err(&run).contains(expected),
+            "no '{expected}' in: {}",
+            err(&run)
+        );
+    }
     assert!(!installed.exists(), "a refused theme left files behind");
 
     let run = sb.riso(&["theme", "install", &url, "--trust"]);
@@ -110,16 +116,36 @@ fn update_refuses_a_revision_that_adds_lua_and_keeps_the_old_one() {
 
     let run = sb.riso(&["theme", "update"]);
 
-    assert!(
-        out(&run).contains("refused") || err(&run).contains("refused"),
-        "stdout: {} stderr: {}",
-        out(&run),
-        err(&run)
-    );
+    let said = format!("{}{}", out(&run), err(&run));
+    for expected in ["hyprland.lua", "runs it as code", "refused", "--trust"] {
+        assert!(said.contains(expected), "no '{expected}' in: {said}");
+    }
     assert!(
         !sb.home()
             .join(".config/riso/themes/tokyo-night/hyprland.lua")
             .exists(),
         "the refused revision was kept"
     );
+}
+
+#[test]
+fn validate_names_each_code_file_and_how_to_accept_it() {
+    let sb = Sandbox::new();
+    let dir = sb.theme("tokyo-night");
+    std::fs::write(dir.join("kitty.conf"), "shell sh\n").expect("write");
+    std::fs::write(dir.join("hyprland.lua"), "return {}\n").expect("write");
+    std::fs::write(dir.join("LICENSE"), "MIT\n").expect("write");
+
+    let run = sb.riso(&["theme", "validate", dir.to_str().expect("utf8")]);
+
+    assert!(!run.status.success());
+    let said = format!("{}{}", out(&run), err(&run));
+    for expected in [
+        "kitty.conf",
+        "hyprland.lua",
+        "launches what it names",
+        "--trust",
+    ] {
+        assert!(said.contains(expected), "no '{expected}' in: {said}");
+    }
 }

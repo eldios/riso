@@ -356,7 +356,7 @@ fn install(
     if fatal > 0 && !trust {
         let _ = std::fs::remove_dir_all(&path);
         return Err(format!(
-            "'{name}' is not just data: {fatal} finding(s) make it unsafe, nothing was installed (--trust overrides)"
+            "'{name}' is not just data: {fatal} finding(s) make it unsafe, nothing was installed; --trust installs it anyway"
         ));
     }
     if fatal > 0 {
@@ -474,8 +474,14 @@ fn update_one(
                 catalog::rollback(&ProcessExecutor, path, &from).map_err(|e| e.to_string())?;
                 voice.problem(
                     theme,
-                    &format!("refused ({fatal} finding(s)), kept {}", short(&from)),
-                    &format!("update refused ({fatal} finding(s)), kept {}", short(&from)),
+                    &format!(
+                        "refused ({fatal} finding(s)), kept {}; --trust accepts it",
+                        short(&from)
+                    ),
+                    &format!(
+                        "update refused ({fatal} finding(s)), kept {}; --trust accepts it",
+                        short(&from)
+                    ),
                 );
                 serde_json::json!({ "theme": theme, "result": "refused" })
             } else {
@@ -585,7 +591,7 @@ fn run_validate(path: &Path, warn_only: bool, output: OutputFormat) -> Result<()
     }
     if fatal > 0 && !warn_only {
         return Err(format!(
-            "{fatal} finding(s) make this theme unsafe to install"
+            "{fatal} finding(s) make this theme unsafe: theme install and theme update refuse it unless given --trust"
         ));
     }
     Ok(())
