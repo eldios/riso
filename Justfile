@@ -5,7 +5,12 @@ default:
     @just --list
 
 # Every gate, in the order CI runs them.
-ci: fmt-check lint test readme-check
+ci: fmt-check lint test readme-check nix-build
+
+# The flake's package, built and tested in the Nix sandbox: it has none of
+# the dev shell's tools beyond what packaging/package.nix declares.
+nix-build:
+    nice -n 19 nix build .#default --no-link
 
 # The README's command table must parse in the real CLI.
 readme-check:

@@ -302,7 +302,7 @@ written for either works on both. See [NOTICE](NOTICE).
 
 ```bash
 nix develop        # toolchain plus every tool the gates need
-just ci            # format, lint, tests
+just ci            # format, lint, tests, Nix package build
 just conformance   # the interoperability check
 ```
 
