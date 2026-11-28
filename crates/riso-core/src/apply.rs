@@ -597,6 +597,33 @@ mod tests {
     }
 
     #[test]
+    fn backgrounds_from_a_tree_beneath_the_theme_join_it_and_lose_to_its_own() {
+        let f = fixture();
+        let packaged = f.system.with_file_name("packaged");
+        write(
+            &packaged.join("tokyo-night/backgrounds/1-night.png"),
+            "packaged",
+        );
+        write(
+            &packaged.join("tokyo-night/backgrounds/2-dawn.png"),
+            "packaged",
+        );
+        write(&f.system.join("tokyo-night/backgrounds/1-night.png"), "own");
+        let mut request = request(&f, "tokyo-night");
+        request.theme_dirs.insert(0, packaged);
+
+        let applied = apply(&request, &RecordingExecutor::default()).expect("apply");
+
+        let backgrounds = f.state.join("current/theme/backgrounds");
+        assert_eq!(applied.background, Some(backgrounds.join("1-night.png")));
+        assert!(backgrounds.join("2-dawn.png").is_file());
+        assert_eq!(
+            std::fs::read_to_string(backgrounds.join("1-night.png")).expect("read"),
+            "own"
+        );
+    }
+
+    #[test]
     fn first_apply_keeps_the_wallpaper_already_on_show() {
         let f = fixture();
         for name in ["1-night.png", "2-dawn.png"] {
