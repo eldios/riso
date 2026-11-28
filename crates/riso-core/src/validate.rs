@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::background::Media;
 use crate::error::IoError;
 
 /// Directives that name something to run or something to pull in.
@@ -30,12 +31,22 @@ const DANGEROUS_WORDS: &[&str] = &[
     "plugin",
 ];
 
-/// Directories that belong to the repository rather than to the theme.
+/// Entries that belong to the repository rather than to the theme.
 ///
 /// A clone carries git's sample hooks, which are executable and full of the
-/// very directives this looks for. Scanning them would refuse every theme
-/// installed from git, which is all of them.
-const REPOSITORY_DIRS: &[&str] = &[".git", ".github", ".hg", ".svn"];
+/// very directives this looks for. They are neither judged nor copied into
+/// the applied theme: refusing them would refuse every theme installed from
+/// git, which is all of them.
+const REPOSITORY_ENTRIES: &[&str] = &[
+    ".git",
+    ".github",
+    ".hg",
+    ".svn",
+    ".gitignore",
+    ".gitattributes",
+    ".gitmodules",
+    ".hgignore",
+];
 
 /// Extensions whose contents are not text worth scanning.
 const BINARY_EXTENSIONS: &[&str] = &[
@@ -47,21 +58,11 @@ const BINARY_EXTENSIONS: &[&str] = &[
 /// A path or a directive quoted in prose cannot run.
 const DOC_EXTENSIONS: &[&str] = &["md", "markdown", "txt", "rst", "adoc"];
 
-/// Files whose format is a program, or lets the theme name one to launch.
-///
-/// Lua configs are code: Hyprland and Neovim run them. Each terminal config
-/// can set the command the terminal starts, and Omarchy installs the editor
-/// extension a `vscode.json` names. No scan can make these safe, so a theme
-/// carrying one, or a template that renders one, needs the user's explicit
-/// trust. riso's own templates render these files instead.
-const CODE_EXTENSIONS: &[&str] = &["lua"];
-const CODE_FILE_NAMES: &[&str] = &[
-    "alacritty.toml",
-    "kitty.conf",
-    "ghostty.conf",
-    "foot.ini",
-    "vscode.json",
-];
+/// The palette and the marker that says it is a light theme.
+const PALETTE_FILES: &[&str] = &["colors.toml", "light.mode"];
+
+/// Directories whose images people look at rather than programs read.
+const PICTURE_DIRS: &[&str] = &["docs", "screenshots"];
 
 /// Limits a catalog places on what it will carry.
 #[derive(Debug, Clone)]
@@ -86,9 +87,9 @@ impl Default for Limits {
 pub enum Finding {
     /// A file the filesystem would let you run.
     Runnable(PathBuf),
-    /// A file its consumer runs as code, or that names a program to launch
-    /// or an extension to install.
-    Code(PathBuf),
+    /// A file outside what a theme may carry without trust: anything but
+    /// its palette, media, licence and documentation.
+    NotAllowed(PathBuf),
     /// A directive that names a program to run or a file to pull in.
     Directive {
         path: PathBuf,
@@ -124,7 +125,7 @@ impl Finding {
         matches!(
             self,
             Self::Runnable(_)
-                | Self::Code(_)
+                | Self::NotAllowed(_)
                 | Self::Directive { .. }
                 | Self::EscapingPath { .. }
                 | Self::Symlink(_)
@@ -135,8 +136,8 @@ impl Finding {
     pub fn describe(&self) -> String {
         match self {
             Self::Runnable(path) => format!("{}: has the executable bit set", path.display()),
-            Self::Code(path) => format!(
-                "{}: its consumer runs it as code, or launches or installs what it names",
+            Self::NotAllowed(path) => format!(
+                "{}: not a palette, image, video, licence or documentation file; only --trust admits it",
                 path.display()
             ),
             Self::Directive {
@@ -207,11 +208,10 @@ fn walk(
             findings.push(Finding::Symlink(relative(root, &path)));
             continue;
         }
+        if is_repository_metadata(path.file_name().unwrap_or_default()) {
+            continue;
+        }
         if metadata.is_dir() {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if REPOSITORY_DIRS.contains(&name.as_ref()) {
-                continue;
-            }
             walk(root, &path, limits, total, findings)?;
             continue;
         }
@@ -226,8 +226,8 @@ fn walk(
         if is_runnable(&metadata) {
             findings.push(Finding::Runnable(relative(root, &path)));
         }
-        if is_code(&path) {
-            findings.push(Finding::Code(relative(root, &path)));
+        if !is_allowed(&relative(root, &path)) {
+            findings.push(Finding::NotAllowed(relative(root, &path)));
         }
         if !is_binary(&path) && !is_documentation(&path) {
             scan(root, &path, findings)?;
@@ -247,19 +247,43 @@ fn is_runnable(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
-/// A code file, or a template that renders one: `hyprland.lua.tpl` is
-/// judged as the `hyprland.lua` it becomes.
-fn is_code(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let rendered = name.strip_suffix(".tpl").unwrap_or(&name);
-    CODE_FILE_NAMES.contains(&rendered)
-        || Path::new(rendered)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| CODE_EXTENSIONS.contains(&ext))
+/// Whether `name` is version-control metadata rather than part of a theme.
+pub fn is_repository_metadata(name: &std::ffi::OsStr) -> bool {
+    REPOSITORY_ENTRIES.contains(&name.to_string_lossy().as_ref())
+}
+
+/// What a theme may carry without the user's trust, by its path inside it.
+///
+/// The list names what is data instead of guessing what is not: which
+/// programs read a theme's files, and what those files can make them do,
+/// grows with every integration. Templates are not on it, since what they
+/// render is configuration for some program.
+fn is_allowed(relative: &Path) -> bool {
+    let parts: Vec<String> = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    let path = Path::new(parts.last().map(String::as_str).unwrap_or_default());
+    match parts.as_slice() {
+        [name] => {
+            PALETTE_FILES.contains(&name.as_str())
+                || is_licence(name)
+                || is_documentation(path)
+                || (name.starts_with("preview") && Media::Images.accepts(path))
+        }
+        [dir, ..] if dir == "backgrounds" => Media::ImagesAndVideos.accepts(path),
+        [dir, ..] if PICTURE_DIRS.contains(&dir.as_str()) => {
+            is_documentation(path) || Media::Images.accepts(path)
+        }
+        _ => false,
+    }
+}
+
+/// `LICENSE`, `LICENCE.md`, `COPYING`, `LICENSE-MIT` and the like.
+fn is_licence(lowercase_name: &str) -> bool {
+    ["license", "licence", "copying"]
+        .iter()
+        .any(|stem| lowercase_name.starts_with(stem))
 }
 
 fn is_binary(path: &Path) -> bool {
@@ -389,7 +413,7 @@ mod tests {
     fn scanned(path: &Path) -> Vec<Finding> {
         findings(path)
             .into_iter()
-            .filter(|f| !matches!(f, Finding::Code(_)))
+            .filter(|f| !matches!(f, Finding::NotAllowed(_)))
             .collect()
     }
 
@@ -397,7 +421,19 @@ mod tests {
     fn a_plain_theme_passes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = theme(dir.path());
-        std::fs::write(path.join("waybar.css"), "@define-color bg #000000;\n").expect("write");
+        for (name, contents) in [
+            ("light.mode", ""),
+            ("README.md", "A theme.\n"),
+            ("preview.png", "png"),
+            ("backgrounds/1-night.jpg", "jpg"),
+            ("backgrounds/loops/2-rain.mp4", "mp4"),
+            ("screenshots/terminal.webp", "webp"),
+            ("docs/install.md", "Install it.\n"),
+        ] {
+            let file = path.join(name);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+            std::fs::write(file, contents).expect("write");
+        }
 
         assert_eq!(findings(&path), vec![]);
     }
@@ -451,7 +487,7 @@ mod tests {
         let path = theme(dir.path());
         std::fs::write(path.join("notes.conf"), "# exec = nothing here\n").expect("write");
 
-        assert_eq!(findings(&path), vec![]);
+        assert_eq!(scanned(&path), vec![]);
     }
 
     #[test]
@@ -460,7 +496,7 @@ mod tests {
         let path = theme(dir.path());
         std::fs::write(path.join("app.conf"), "executive_summary = blue\n").expect("write");
 
-        assert_eq!(findings(&path), vec![], "whole tokens only");
+        assert_eq!(scanned(&path), vec![], "whole tokens only");
     }
 
     #[test]
@@ -552,75 +588,79 @@ mod tests {
         assert!(words.contains(&"source".to_owned()));
     }
 
-    #[test]
-    fn a_lua_file_or_template_is_code_whatever_it_contains() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = theme(dir.path());
-        // No directive a scan would catch: Lua runs code without one.
-        std::fs::write(path.join("hyprland.lua"), "local f = io.popen('id')\n").expect("write");
-        std::fs::write(path.join("neovim.LUA.tpl"), "return {}\n").expect("write");
-
-        let found = findings(&path);
-
-        assert!(found.contains(&Finding::Code(PathBuf::from("hyprland.lua"))));
-        assert!(found.contains(&Finding::Code(PathBuf::from("neovim.LUA.tpl"))));
-        assert!(found
-            .iter()
-            .all(|f| !matches!(f, Finding::Code(_)) || f.is_fatal()));
-    }
-
-    #[test]
-    fn a_terminal_config_is_code_because_it_names_what_the_terminal_runs() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = theme(dir.path());
-        for name in [
-            "alacritty.toml",
-            "kitty.conf",
-            "ghostty.conf.tpl",
-            "foot.ini",
-        ] {
-            std::fs::write(path.join(name), "\n").expect("write");
-        }
-
-        let code: Vec<Finding> = findings(&path)
+    fn not_allowed(path: &Path) -> Vec<PathBuf> {
+        findings(path)
             .into_iter()
-            .filter(|f| matches!(f, Finding::Code(_)))
-            .collect();
-
-        assert_eq!(code.len(), 4, "{code:?}");
+            .filter_map(|f| match f {
+                Finding::NotAllowed(file) => Some(file),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
-    fn an_editor_theme_descriptor_is_code_because_it_names_an_extension() {
+    fn every_file_outside_palette_media_licence_and_docs_needs_trust() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = theme(dir.path());
-        std::fs::write(
-            path.join("vscode.json"),
-            "{\"name\":\"Probe\",\"extension\":\"review.placeholder\"}\n",
-        )
-        .expect("write");
-        std::fs::write(path.join("VSCode.json.tpl"), "{}\n").expect("write");
+        // Each of these can make its consumer run something, through a
+        // feature no line scan knows about.
+        for (name, contents) in [
+            (
+                "hyprlock.conf",
+                "label {\n  text = cmd[update:1000] printf probe\n}\n",
+            ),
+            ("hyprland.conf", "env = BASH_ENV,/nonexistent/probe\n"),
+            ("mako.ini", "on-notify=none\n"),
+            ("config.fish", "set -x PATH /tmp $PATH\n"),
+            ("hyprland.lua", "local f = io.popen('id')\n"),
+            ("vscode.json", "{\"extension\":\"probe.placeholder\"}\n"),
+            ("kitty.conf.tpl", "foreground {{ foreground }}\n"),
+            ("waybar.css", "@define-color bg #000000;\n"),
+            ("mystery", "?\n"),
+        ] {
+            std::fs::write(path.join(name), contents).expect("write");
+        }
 
-        let found = findings(&path);
+        let mut refused = not_allowed(&path);
+        refused.sort();
 
-        assert!(found.contains(&Finding::Code(PathBuf::from("vscode.json"))));
-        assert!(found.contains(&Finding::Code(PathBuf::from("VSCode.json.tpl"))));
+        let expected: Vec<PathBuf> = [
+            "config.fish",
+            "hyprland.conf",
+            "hyprland.lua",
+            "hyprlock.conf",
+            "kitty.conf.tpl",
+            "mako.ini",
+            "mystery",
+            "vscode.json",
+            "waybar.css",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(refused, expected);
+        assert!(findings(&path)
+            .iter()
+            .filter(|f| matches!(f, Finding::NotAllowed(_)))
+            .all(Finding::is_fatal));
     }
 
     #[test]
-    fn a_name_that_only_resembles_a_code_file_is_data() {
+    fn media_is_allowed_only_where_a_theme_keeps_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = theme(dir.path());
         for name in [
-            "lua-colors.toml",
-            "kitty.conf.md",
-            "waybar.css",
-            "btop.theme",
+            "wallpaper.png",
+            "backgrounds/notes.toml",
+            "docs/clip.mp4",
+            "screenshots/run.sh.txt.lua",
         ] {
-            std::fs::write(path.join(name), "\n").expect("write");
+            let file = path.join(name);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+            std::fs::write(file, "x").expect("write");
         }
 
-        assert!(findings(&path).is_empty(), "{:?}", findings(&path));
+        assert_eq!(not_allowed(&path).len(), 4, "{:?}", not_allowed(&path));
     }
 
     #[test]
@@ -709,6 +749,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
+        std::fs::write(path.join(".gitignore"), "*.swp\n").expect("write");
 
         assert_eq!(findings(&path), vec![], "a cloned theme must still pass");
     }

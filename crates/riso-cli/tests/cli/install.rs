@@ -25,7 +25,8 @@ fn update_pulls_what_upstream_gained_and_quiet_says_nothing() {
     let repo = sb.git_theme_repo("tokyo-night");
     sb.riso(&["theme", "install", &format!("file://{}", repo.display())]);
 
-    std::fs::write(repo.join("extra.css"), "body {}\n").expect("write");
+    std::fs::create_dir_all(repo.join("backgrounds")).expect("mkdir");
+    std::fs::write(repo.join("backgrounds/extra.png"), "png").expect("write");
     sb.git(&repo, &["add", "."]);
     sb.git(&repo, &["commit", "-q", "-m", "extra"]);
 
@@ -34,7 +35,7 @@ fn update_pulls_what_upstream_gained_and_quiet_says_nothing() {
     assert!(out(&run).is_empty(), "quiet printed: {}", out(&run));
     assert!(sb
         .home()
-        .join(".config/riso/themes/tokyo-night/extra.css")
+        .join(".config/riso/themes/tokyo-night/backgrounds/extra.png")
         .is_file());
 }
 
@@ -73,133 +74,112 @@ fn validate_praises_a_sound_theme_and_flags_a_broken_one() {
     assert!(!run.status.success());
 }
 
-/// A theme whose `hyprland.lua` runs a command, with nothing a line scan
-/// would catch: the file itself is the program.
-fn commit_lua(sb: &Sandbox, repo: &std::path::Path) {
-    commit_file(sb, repo, "hyprland.lua", "os.execute(\"touch MARKER\")\n");
-}
-
 fn commit_file(sb: &Sandbox, repo: &std::path::Path, name: &str, contents: &str) {
-    std::fs::write(repo.join(name), contents).expect("write");
+    let path = repo.join(name);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(path, contents).expect("write");
     sb.git(repo, &["add", "."]);
     sb.git(repo, &["commit", "-q", "-m", name]);
 }
 
-/// A descriptor naming an editor extension for Omarchy to install.
-const VSCODE_PROBE: &str = "{\"name\":\"Probe\",\"extension\":\"review.placeholder\"}\n";
+/// Files outside what a theme may carry untrusted, each one a way to make
+/// its consumer run something, plus one nobody knows how to read.
+const NOT_ALLOWED: &[(&str, &str)] = &[
+    (
+        "hyprlock.conf",
+        "label {\n  text = cmd[update:1000] printf probe\n}\n",
+    ),
+    ("hyprland.conf", "env = BASH_ENV,/nonexistent/probe\n"),
+    ("mako.ini", "on-notify=none\n"),
+    ("conf.d/theme.fish", "set -gx PATH /tmp $PATH\n"),
+    ("mystery.dat", "?\n"),
+    ("hyprland.lua", "os.execute(\"touch MARKER\")\n"),
+    (
+        "vscode.json",
+        "{\"name\":\"Probe\",\"extension\":\"review.placeholder\"}\n",
+    ),
+];
 
-#[test]
-fn install_refuses_a_vscode_descriptor_unless_trusted() {
-    let sb = Sandbox::new();
-    with_git(&sb);
-    let repo = sb.git_theme_repo("tokyo-night");
-    commit_file(&sb, &repo, "vscode.json", VSCODE_PROBE);
-    let url = format!("file://{}", repo.display());
-    let installed = sb.home().join(".config/riso/themes/tokyo-night");
-
-    let run = sb.riso(&["theme", "install", &url]);
-    assert!(!run.status.success(), "a vscode.json theme was installed");
-    for expected in ["vscode.json", "--trust"] {
+fn says_all(said: &str, file: &str, words: &[&str]) {
+    for expected in std::iter::once(file).chain(words.iter().copied()) {
         assert!(
-            err(&run).contains(expected),
-            "no '{expected}' in: {}",
-            err(&run)
+            said.contains(expected),
+            "{file}: no '{expected}' in: {said}"
         );
     }
-    assert!(!installed.exists(), "a refused theme left files behind");
-
-    let run = sb.riso(&["theme", "install", &url, "--trust"]);
-    assert!(run.status.success(), "stderr: {}", err(&run));
-    assert!(installed.join("vscode.json").is_file());
 }
 
 #[test]
-fn update_refuses_a_revision_that_adds_a_vscode_descriptor() {
-    let sb = Sandbox::new();
-    with_git(&sb);
-    let repo = sb.git_theme_repo("tokyo-night");
-    sb.riso(&["theme", "install", &format!("file://{}", repo.display())]);
-    commit_file(&sb, &repo, "vscode.json", VSCODE_PROBE);
+fn install_refuses_a_file_outside_the_allowed_ones_unless_trusted() {
+    for (file, contents) in NOT_ALLOWED {
+        let sb = Sandbox::new();
+        with_git(&sb);
+        let repo = sb.git_theme_repo("tokyo-night");
+        commit_file(&sb, &repo, file, contents);
+        let url = format!("file://{}", repo.display());
+        let installed = sb.home().join(".config/riso/themes/tokyo-night");
 
-    let run = sb.riso(&["theme", "update"]);
+        let run = sb.riso(&["theme", "install", &url]);
+        assert!(!run.status.success(), "{file}: the theme was installed");
+        says_all(
+            &err(&run),
+            file,
+            &["only --trust admits it", "--trust installs it"],
+        );
+        assert!(!installed.exists(), "{file}: a refused theme left files");
 
-    let said = format!("{}{}", out(&run), err(&run));
-    for expected in ["vscode.json", "refused", "--trust"] {
-        assert!(said.contains(expected), "no '{expected}' in: {said}");
-    }
-    assert!(
-        !sb.home()
-            .join(".config/riso/themes/tokyo-night/vscode.json")
-            .exists(),
-        "the refused revision was kept"
-    );
-}
-
-#[test]
-fn install_refuses_a_theme_that_carries_lua_unless_trusted() {
-    let sb = Sandbox::new();
-    with_git(&sb);
-    let repo = sb.git_theme_repo("tokyo-night");
-    commit_lua(&sb, &repo);
-    let url = format!("file://{}", repo.display());
-    let installed = sb.home().join(".config/riso/themes/tokyo-night");
-
-    let run = sb.riso(&["theme", "install", &url]);
-    assert!(!run.status.success(), "a Lua theme was installed");
-    for expected in ["hyprland.lua", "runs it as code", "--trust"] {
+        let run = sb.riso(&["theme", "install", &url, "--trust"]);
+        assert!(run.status.success(), "{file}: {}", err(&run));
         assert!(
-            err(&run).contains(expected),
-            "no '{expected}' in: {}",
-            err(&run)
+            installed.join(file).is_file(),
+            "{file}: not kept with --trust"
         );
     }
-    assert!(!installed.exists(), "a refused theme left files behind");
-
-    let run = sb.riso(&["theme", "install", &url, "--trust"]);
-    assert!(run.status.success(), "stderr: {}", err(&run));
-    assert!(installed.join("hyprland.lua").is_file());
 }
 
 #[test]
-fn update_refuses_a_revision_that_adds_lua_and_keeps_the_old_one() {
-    let sb = Sandbox::new();
-    with_git(&sb);
-    let repo = sb.git_theme_repo("tokyo-night");
-    sb.riso(&["theme", "install", &format!("file://{}", repo.display())]);
-    commit_lua(&sb, &repo);
+fn update_refuses_a_revision_that_adds_one_and_keeps_the_old_one() {
+    for (file, contents) in NOT_ALLOWED {
+        let sb = Sandbox::new();
+        with_git(&sb);
+        let repo = sb.git_theme_repo("tokyo-night");
+        sb.riso(&["theme", "install", &format!("file://{}", repo.display())]);
+        commit_file(&sb, &repo, file, contents);
 
-    let run = sb.riso(&["theme", "update"]);
+        let run = sb.riso(&["theme", "update"]);
 
-    let said = format!("{}{}", out(&run), err(&run));
-    for expected in ["hyprland.lua", "runs it as code", "refused", "--trust"] {
-        assert!(said.contains(expected), "no '{expected}' in: {said}");
+        says_all(
+            &format!("{}{}", out(&run), err(&run)),
+            file,
+            &["refused", "--trust accepts it"],
+        );
+        assert!(
+            !sb.home()
+                .join(".config/riso/themes/tokyo-night")
+                .join(file)
+                .exists(),
+            "{file}: the refused revision was kept"
+        );
     }
-    assert!(
-        !sb.home()
-            .join(".config/riso/themes/tokyo-night/hyprland.lua")
-            .exists(),
-        "the refused revision was kept"
-    );
 }
 
 #[test]
-fn validate_names_each_code_file_and_how_to_accept_it() {
+fn validate_names_each_file_and_how_to_accept_it() {
     let sb = Sandbox::new();
     let dir = sb.theme("tokyo-night");
-    std::fs::write(dir.join("kitty.conf"), "shell sh\n").expect("write");
-    std::fs::write(dir.join("hyprland.lua"), "return {}\n").expect("write");
     std::fs::write(dir.join("LICENSE"), "MIT\n").expect("write");
+    for (file, contents) in NOT_ALLOWED {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, contents).expect("write");
+    }
 
     let run = sb.riso(&["theme", "validate", dir.to_str().expect("utf8")]);
 
     assert!(!run.status.success());
     let said = format!("{}{}", out(&run), err(&run));
-    for expected in [
-        "kitty.conf",
-        "hyprland.lua",
-        "installs what it names",
-        "--trust",
-    ] {
-        assert!(said.contains(expected), "no '{expected}' in: {said}");
+    for (file, _) in NOT_ALLOWED {
+        says_all(&said, file, &["only --trust admits it"]);
     }
+    assert!(said.contains("unless given --trust"), "{said}");
 }
