@@ -50,15 +50,26 @@ fn set(
 
 fn next(state: Option<PathBuf>, no_reload: bool, output: OutputFormat) -> Result<(), String> {
     let state = state_or_default(state)?;
-    let images = background::candidates(
+    // set_background links the canonical path, and theme set links one
+    // through whatever the state dir is reached by: compare both sides
+    // canonically, or a state dir behind a symlink never advances.
+    let images: Vec<PathBuf> = background::candidates(
         &[state.join("current/theme/backgrounds")],
         Desktop::detect().media().with(painter().as_ref()),
-    );
-    let showing = background::current(&state.join("current/background"));
+    )
+    .into_iter()
+    .map(canonical)
+    .collect();
+    let showing = background::current(&state.join("current/background")).map(canonical);
     let Some(chosen) = background::next(&images, showing.as_deref()) else {
         return Err("the current theme ships no backgrounds".to_owned());
     };
     set_background(&chosen, &state, no_reload, output)
+}
+
+/// The path with every symlink resolved, or as given when it cannot be.
+fn canonical(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
 }
 
 fn set_mode(

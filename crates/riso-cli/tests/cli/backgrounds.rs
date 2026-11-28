@@ -185,3 +185,38 @@ fn a_desktop_that_cannot_be_told_does_not_stop_the_configured_command() {
     assert!(!run.status.success(), "the desktop failure was hidden");
     assert!(err(&run).contains("omarchy-shell"), "stderr: {}", err(&run));
 }
+
+#[test]
+fn next_advances_when_the_state_dir_is_behind_a_symlink() {
+    let sb = Sandbox::new();
+    let real = sb.home().join("real-state");
+    std::fs::create_dir_all(&real).expect("mkdir");
+    let linked = sb.home().join("linked-state");
+    std::os::unix::fs::symlink(&real, &linked).expect("symlink");
+    let state = linked.to_str().expect("utf8");
+    let dir = sb.theme("tokyo-night").join("backgrounds");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("1-first.png"), b"png").expect("write");
+    std::fs::write(dir.join("2-second.png"), b"png").expect("write");
+    let run = sb.riso(&[
+        "theme",
+        "set",
+        "tokyo-night",
+        "--desktop",
+        "none",
+        "--no-reload",
+        "--state",
+        state,
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let showing = || std::fs::read_link(linked.join("current/background")).expect("link");
+
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let run = sb.riso(&["backgrounds", "next", "--no-reload", "--state", state]);
+        assert!(run.status.success(), "stderr: {}", err(&run));
+        seen.push(showing().file_name().expect("name").to_owned());
+    }
+
+    assert_eq!(seen, ["2-second.png", "1-first.png", "2-second.png"]);
+}
