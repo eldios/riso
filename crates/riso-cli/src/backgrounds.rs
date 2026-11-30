@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use riso_core::background::{self, Mode, ModeError};
+use riso_core::background::{self, Mode, Redraw};
 use riso_core::desktop::Desktop;
 use riso_core::reload::ProcessExecutor;
 
@@ -110,25 +110,20 @@ fn set_mode(
             mode.name()
         );
     }
-    // Only a failure to record stops here; one to deliver is reported with
-    // the repaint's below.
-    let delivered = match background::change_mode(&state, mode, Some((desktop, &ProcessExecutor))) {
-        Err(ModeError::Io(e)) => return Err(e.to_string()),
-        other => other,
-    };
-    report_mode(mode, output)?;
     // The wallpaper on show is drawn again, so the new mode is seen now
     // rather than at the next change.
-    let painted = match (
-        background::current(&state.join("current/background")),
-        painter(),
-    ) {
-        (Some(image), Some(painter)) => painter.paint(&ProcessExecutor, &image, mode),
-        _ => Ok(()),
+    let image = background::current(&state.join("current/background"));
+    let painter = painter();
+    let to = Redraw {
+        desktop,
+        exec: &ProcessExecutor,
+        painter: painter.as_ref().zip(image.as_deref()),
     };
+    let redrawn = background::change_mode(&state, mode, Some(to)).map_err(|e| e.to_string())?;
+    report_mode(mode, output)?;
     let failures: Vec<String> = [
-        delivered.err().map(|e| e.to_string()),
-        painted.err().map(|e| e.to_string()),
+        redrawn.mode_error.map(|e| e.to_string()),
+        redrawn.painter_error.map(|e| e.to_string()),
     ]
     .into_iter()
     .flatten()
@@ -191,16 +186,15 @@ pub(crate) fn set_background(
         let shown =
             desktop.set_background(&ProcessExecutor, &image, omarchy_shell_config().as_deref());
         failures.extend(shown.err().map(|e| e.to_string()));
-        match background::mode(state) {
-            Ok(mode) => {
-                let delivered = background::deliver_pending_mode(desktop, &ProcessExecutor, state);
-                failures.extend(delivered.err().map(|e| e.to_string()));
-                let painted =
-                    painter().map(|painter| painter.paint(&ProcessExecutor, &image, mode));
-                failures.extend(painted.and_then(Result::err).map(|e| e.to_string()));
-            }
-            Err(e) => failures.push(e.to_string()),
-        }
+        let painter = painter();
+        let to = Redraw {
+            desktop,
+            exec: &ProcessExecutor,
+            painter: painter.as_ref().map(|painter| (painter, image.as_path())),
+        };
+        let redrawn = background::redraw(state, &to);
+        failures.extend(redrawn.mode_error.map(|e| e.to_string()));
+        failures.extend(redrawn.painter_error.map(|e| e.to_string()));
     }
     if !emit(output, &serde_json::json!({ "background": image }))? {
         println!("background {}", image.display());

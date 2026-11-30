@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use riso_core::apply::{apply, Parts, Request};
-use riso_core::background;
 use riso_core::catalog;
 use riso_core::desktop::Desktop;
 use riso_core::reload::ProcessExecutor;
@@ -210,7 +209,6 @@ fn build_request(name: String, options: SetOptions) -> Result<Request, String> {
         name,
         theme_dirs: theme_dirs_for_set(options.theme_dirs),
         template_dirs: template_dirs_for_set(options.template_dirs),
-        background_mode: background::mode(&state_dir).map_err(|e| e.to_string())?,
         state_dir,
         background_dirs: Vec::new(),
         hooks: Vec::new(),

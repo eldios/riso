@@ -127,43 +127,84 @@ fn set_mode(state: &Path, mode: Mode) -> Result<(), IoError> {
 /// refused by one.
 const MODE_PENDING_FILE: &str = "current/background.mode.pending";
 
-/// Held while the mode is recorded, read for delivery or marked delivered.
-/// Without it a delivery finishing late could mark a newer mode delivered,
-/// or hand the desktop an older one after it.
+/// Held while the mode is recorded, or read and drawn with. Without it a
+/// redraw finishing late could mark a newer mode delivered, or draw with an
+/// older one after it.
 const MODE_LOCK_FILE: &str = "current/background.mode.lock";
 
-/// Record `mode` and, when `to` names a desktop, hand it over.
-///
-/// The mode is marked pending before the desktop is told, so an
-/// interrupted or unconfirmed delivery is retried with the next wallpaper.
-pub fn change_mode(
-    state: &Path,
-    mode: Mode,
-    to: Option<(Desktop, &dyn Executor)>,
-) -> Result<(), ModeError> {
-    let _lock = lock_mode(state)?;
-    set_mode(state, mode)?;
-    set_mode_pending(state, true)?;
-    match to {
-        Some((desktop, exec)) => deliver_locked(desktop, exec, state, mode),
-        None => Ok(()),
+/// What draws the wallpaper on a redraw: the desktop, and the user's own
+/// painter with the image it is to draw.
+pub struct Redraw<'a> {
+    pub desktop: Desktop,
+    pub exec: &'a dyn Executor,
+    pub painter: Option<(&'a Painter, &'a Path)>,
+}
+
+/// How each part of a redraw failed. Every part is tried regardless.
+#[derive(Debug, Default)]
+pub struct Redrawn {
+    pub mode_error: Option<ModeError>,
+    pub painter_error: Option<ReloadError>,
+}
+
+impl Redrawn {
+    /// A redraw that stopped before drawing: without a mode there is
+    /// nothing to hand the painter.
+    fn failed(error: ModeError) -> Self {
+        Self {
+            mode_error: Some(error),
+            painter_error: None,
+        }
     }
 }
 
-/// Hand `desktop` the recorded mode when an earlier change has not arrived:
-/// the desktop keeps a mode of its own, so riso hands it one only when the
-/// user asked for a change.
-pub fn deliver_pending_mode(
-    desktop: Desktop,
-    exec: &dyn Executor,
-    state: &Path,
-) -> Result<(), ModeError> {
+/// Record `mode` and, when `to` is given, draw the wallpaper with it.
+///
+/// The pending mark is written before the mode, so an interruption between
+/// the two leaves the older mode pending rather than the new one taken for
+/// delivered. Only a failure to record is an error here.
+pub fn change_mode(state: &Path, mode: Mode, to: Option<Redraw>) -> Result<Redrawn, IoError> {
     let _lock = lock_mode(state)?;
-    if !state.join(MODE_PENDING_FILE).exists() {
-        return Ok(());
+    set_mode_pending(state, true)?;
+    set_mode(state, mode)?;
+    Ok(to
+        .map(|to| draw_locked(state, mode, true, &to))
+        .unwrap_or_default())
+}
+
+/// Draw the wallpaper with the mode on record, handing it to the desktop
+/// too when an earlier change has not arrived: the desktop keeps a mode of
+/// its own, so riso hands it one only when the user asked for a change.
+///
+/// The mode is read once, under the lock, so the desktop and the painter
+/// get the same one and a change recorded meanwhile waits for this redraw.
+pub fn redraw(state: &Path, to: &Redraw) -> Redrawn {
+    let _lock = match lock_mode(state) {
+        Ok(lock) => lock,
+        Err(e) => return Redrawn::failed(e.into()),
+    };
+    match mode(state) {
+        Ok(mode) => {
+            let pending = state.join(MODE_PENDING_FILE).exists();
+            draw_locked(state, mode, pending, to)
+        }
+        Err(e) => Redrawn::failed(e),
     }
-    let mode = mode(state)?;
-    deliver_locked(desktop, exec, state, mode)
+}
+
+/// Hand `mode` to the desktop when `pending`, then to the painter. The
+/// caller holds the mode lock.
+fn draw_locked(state: &Path, mode: Mode, pending: bool, to: &Redraw) -> Redrawn {
+    let mode_error = pending
+        .then(|| deliver_locked(to.desktop, to.exec, state, mode).err())
+        .flatten();
+    let painter_error = to
+        .painter
+        .and_then(|(painter, image)| painter.paint(to.exec, image, mode).err());
+    Redrawn {
+        mode_error,
+        painter_error,
+    }
 }
 
 /// Hand `desktop` the mode, clearing the pending mark only once it is
@@ -502,18 +543,30 @@ mod tests {
         assert!(error.to_string().contains("'zoom'"), "{error}");
     }
 
+    /// A redraw with no painter: only the desktop's part.
+    fn redraw_desktop(exec: &dyn Executor, state: &Path) -> Redrawn {
+        redraw(
+            state,
+            &Redraw {
+                desktop: Desktop::Hyprland,
+                exec,
+                painter: None,
+            },
+        )
+    }
+
     #[test]
     fn a_pending_mode_is_handed_over_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         let recorder = crate::reload::RecordingExecutor::default();
 
-        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path()).expect("nothing pending");
+        assert!(redraw_desktop(&recorder, dir.path()).mode_error.is_none());
         assert!(recorder.calls().is_empty());
 
         change_mode(dir.path(), Mode::Tile, None).expect("recorded");
         recorder.will_output(&["ok\n"]);
-        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path()).expect("delivered");
-        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path()).expect("nothing pending");
+        assert!(redraw_desktop(&recorder, dir.path()).mode_error.is_none());
+        assert!(redraw_desktop(&recorder, dir.path()).mode_error.is_none());
         assert_eq!(
             recorder.calls(),
             ["noctalia msg config-set wallpaper.fill_mode \"repeat\""]
@@ -524,29 +577,41 @@ mod tests {
     fn an_unconfirmed_delivery_stays_pending() {
         let dir = tempfile::tempdir().expect("tempdir");
         let recorder = crate::reload::RecordingExecutor::default();
-        change_mode(
-            dir.path(),
-            Mode::Stretch,
-            Some((Desktop::Hyprland, &recorder)),
-        )
-        .expect_err("no ok reply");
+        let to = Redraw {
+            desktop: Desktop::Hyprland,
+            exec: &recorder,
+            painter: None,
+        };
+        let redrawn = change_mode(dir.path(), Mode::Stretch, Some(to)).expect("recorded");
+        assert!(redrawn.mode_error.is_some(), "no ok reply");
         assert!(dir.path().join(MODE_PENDING_FILE).exists());
 
         recorder.will_output(&["ok\n"]);
-        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path()).expect("delivered");
+        assert!(redraw_desktop(&recorder, dir.path()).mode_error.is_none());
         assert!(!dir.path().join(MODE_PENDING_FILE).exists());
     }
 
-    /// Records a newer mode from another riso while the first delivery is
+    #[test]
+    fn a_mode_is_pending_before_it_is_on_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // A directory in the mode file's place makes recording it fail,
+        // which stands for riso stopping between the two writes.
+        std::fs::create_dir_all(dir.path().join(MODE_FILE)).expect("mkdir");
+        change_mode(dir.path(), Mode::Fit, None).expect_err("mode not recorded");
+        assert!(dir.path().join(MODE_PENDING_FILE).exists());
+    }
+
+    /// Records a newer mode from another riso while the first redraw is
     /// still waiting for the desktop's reply.
     struct Interleaving<'a> {
         state: &'a Path,
         calls: std::cell::RefCell<Vec<String>>,
-        newer: std::cell::RefCell<Option<std::thread::JoinHandle<Result<(), ModeError>>>>,
+        newer: std::cell::RefCell<Option<std::thread::JoinHandle<Result<Redrawn, IoError>>>>,
     }
 
     impl Executor for Interleaving<'_> {
-        fn run(&self, _: &str, _: &[String]) -> Result<(), ReloadError> {
+        fn run(&self, _: &str, args: &[String]) -> Result<(), ReloadError> {
+            self.calls.borrow_mut().push(args.join(" "));
             Ok(())
         }
         fn capture(&self, _: &str, args: &[String]) -> Result<String, ReloadError> {
@@ -564,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_recorded_during_a_delivery_is_not_marked_delivered() {
+    fn a_mode_recorded_during_a_redraw_waits_for_the_next_one() {
         let dir = tempfile::tempdir().expect("tempdir");
         change_mode(dir.path(), Mode::Tile, None).expect("recorded");
         let exec = Interleaving {
@@ -572,7 +637,16 @@ mod tests {
             calls: Default::default(),
             newer: Default::default(),
         };
-        deliver_pending_mode(Desktop::Hyprland, &exec, dir.path()).expect("delivered");
+        let painter = Painter {
+            command: "painter".to_owned(),
+            videos: false,
+        };
+        let to = Redraw {
+            desktop: Desktop::Hyprland,
+            exec: &exec,
+            painter: Some((&painter, Path::new("/b/1.png"))),
+        };
+        assert!(redraw(dir.path(), &to).mode_error.is_none());
         let newer = exec
             .newer
             .borrow_mut()
@@ -585,13 +659,16 @@ mod tests {
             dir.path().join(MODE_PENDING_FILE).exists(),
             "fit still pending"
         );
-        deliver_pending_mode(Desktop::Hyprland, &exec, dir.path()).expect("delivered");
+        assert!(redraw(dir.path(), &to).mode_error.is_none());
         assert_eq!(
             *exec.calls.borrow(),
             [
                 "msg config-set wallpaper.fill_mode \"repeat\"",
-                "msg config-set wallpaper.fill_mode \"fit\""
-            ]
+                "-c painter riso /b/1.png tile",
+                "msg config-set wallpaper.fill_mode \"fit\"",
+                "-c painter riso /b/1.png fit",
+            ],
+            "the desktop and the painter of one redraw share its mode"
         );
         assert!(!dir.path().join(MODE_PENDING_FILE).exists());
     }

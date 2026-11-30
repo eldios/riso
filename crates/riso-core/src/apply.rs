@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::background::{self, Media, Mode, Painter};
+use crate::background::{self, Media, Painter};
 use crate::desktop::{Desktop, Payload};
 use crate::error::IoError;
 use crate::names::{locate, normalize_name, resolve_name};
@@ -109,8 +109,6 @@ pub struct Request {
     pub skip_reload: bool,
     /// The user's own wallpaper command, run alongside the desktop's.
     pub painter: Option<Painter>,
-    /// The scaling mode handed to the painter.
-    pub background_mode: Mode,
 }
 
 #[derive(Debug, Default)]
@@ -197,14 +195,20 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
         // handing over the palette retints the shell, it does not change the
         // image. Best effort, like every other consumer of the theme.
         if let Some(image) = &applied.background {
-            applied.mode_error =
-                background::deliver_pending_mode(request.desktop, exec, &request.state_dir).err();
             let _ = request
                 .desktop
                 .set_background(exec, image, request.shell_config.as_deref());
-            if let Some(painter) = &request.painter {
-                applied.painter_error = painter.paint(exec, image, request.background_mode).err();
-            }
+            let to = background::Redraw {
+                desktop: request.desktop,
+                exec,
+                painter: request
+                    .painter
+                    .as_ref()
+                    .map(|painter| (painter, image.as_path())),
+            };
+            let redrawn = background::redraw(&request.state_dir, &to);
+            applied.mode_error = redrawn.mode_error;
+            applied.painter_error = redrawn.painter_error;
         }
         request.desktop.post_apply(exec, &name);
     }
@@ -497,6 +501,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<(), IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::background::Mode;
     use crate::reload::RecordingExecutor;
 
     fn write(path: &Path, contents: &str) {
@@ -550,7 +555,6 @@ mod tests {
             shell_config: None,
             skip_reload: false,
             painter: None,
-            background_mode: Mode::default(),
         }
     }
 
@@ -790,7 +794,7 @@ mod tests {
             command: "player \"$1\"".to_owned(),
             videos: true,
         });
-        request.background_mode = Mode::Tile;
+        background::change_mode(&f.state, Mode::Tile, None).expect("mode");
         let recorder = RecordingExecutor::default();
 
         let applied = apply(&request, &recorder).expect("apply");
