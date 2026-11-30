@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::check::{config_home, includes_riso, missing_config, on_path, Wiring, WIRINGS};
+use crate::check::{
+    config_home, config_kind, includes_riso, missing_config, on_path, ConfigKind, Wiring, WIRINGS,
+};
 
 const MARKER: &str = "added by riso config wire; riso restore puts this file back";
 
@@ -32,6 +34,8 @@ pub enum Action {
     Declarative,
     /// The config is missing and is not riso's to create; `text` says why.
     Missing,
+    /// The config is not a regular file or a link; nothing is read or written.
+    NotAFile,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,40 +80,34 @@ pub fn declarative_system() -> bool {
 
 fn plan_one(wiring: &'static Wiring, current: &Path, declarative: bool) -> Plan {
     let config = config_home().join(wiring.config);
-    let text = text_for(wiring, current);
-
-    if !wiring.create && std::fs::symlink_metadata(&config).is_err() {
-        return Plan {
-            app: wiring.app.to_owned(),
-            text: missing_config(wiring, &config),
-            config,
-            action: Action::Missing,
-            target: current.join(wiring.fragment),
-        };
+    let target = current.join(wiring.fragment);
+    let plan = |action, text| Plan {
+        app: wiring.app.to_owned(),
+        config: config.clone(),
+        action,
+        text,
+        target: target.clone(),
+    };
+    if wiring.link {
+        return plan(
+            link_action(&config, &target, declarative),
+            text_for(wiring, current),
+        );
     }
 
-    let already_linked = wiring.link
-        && std::fs::read_link(&config).is_ok_and(|target| target == current.join(wiring.fragment));
-    if declarative && !already_linked && !includes_riso(&config, wiring) {
-        return Plan {
-            app: wiring.app.to_owned(),
-            config,
-            action: Action::Declarative,
-            text,
-            target: current.join(wiring.fragment),
-        };
-    }
-
-    let action = match std::fs::symlink_metadata(&config) {
-        Err(_) if wiring.link => Action::Link,
-        Err(_) => Action::Create,
-        Ok(_) if wiring.link => match std::fs::read_link(&config) {
-            Ok(target) if target == current.join(wiring.fragment) => Action::AlreadyWired,
-            _ => Action::Manual,
-        },
-        Ok(_) if includes_riso(&config, wiring) => Action::AlreadyWired,
-        Ok(meta) if meta.file_type().is_symlink() => Action::Managed,
-        Ok(_) => {
+    let kind = config_kind(&config);
+    // Only a regular file, directly or through a link, is ever read.
+    let readable = config.is_file();
+    let action = match kind {
+        ConfigKind::Absent if !wiring.create => {
+            return plan(Action::Missing, missing_config(wiring, &config))
+        }
+        ConfigKind::Other => return plan(Action::NotAFile, String::new()),
+        _ if readable && includes_riso(&config, wiring) => Action::AlreadyWired,
+        _ if declarative => Action::Declarative,
+        ConfigKind::Absent => Action::Create,
+        ConfigKind::Symlink => Action::Managed,
+        ConfigKind::File => {
             let content = std::fs::read_to_string(&config).unwrap_or_default();
             match wiring.conflict {
                 Some(token) if content.contains(token) => Action::Manual,
@@ -118,13 +116,17 @@ fn plan_one(wiring: &'static Wiring, current: &Path, declarative: bool) -> Plan 
             }
         }
     };
+    plan(action, text_for(wiring, current))
+}
 
-    Plan {
-        app: wiring.app.to_owned(),
-        config,
-        action,
-        text,
-        target: current.join(wiring.fragment),
+/// The action for a config that is a symlink to the fragment.
+fn link_action(config: &Path, target: &Path, declarative: bool) -> Action {
+    match std::fs::read_link(config) {
+        Ok(found) if found == target => Action::AlreadyWired,
+        _ if declarative => Action::Declarative,
+        Ok(_) => Action::Manual,
+        Err(_) if std::fs::symlink_metadata(config).is_ok() => Action::Manual,
+        Err(_) => Action::Link,
     }
 }
 
@@ -166,12 +168,26 @@ pub fn apply(plan: &Plan, store: &mut riso_core::snapshot::Store) -> Result<(), 
             .map_err(|e| format!("{}: {e}", plan.config.display()));
     }
 
-    // Only a missing config is empty: one that cannot be read as text would
-    // otherwise be replaced by the include line alone.
-    let existing = match std::fs::read_to_string(&plan.config) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", plan.config.display())),
+    // The file is looked at again: between the plan and the confirmation
+    // it may have gone or appeared. Only a Create publishes a new file, and
+    // an edit never turns into one.
+    let kind = config_kind(&plan.config);
+    let existing = match (&plan.action, kind) {
+        (Action::Create, ConfigKind::Absent) => String::new(),
+        (Action::Create, _) => {
+            return Err(format!(
+                "{}: appeared since the plan; nothing written",
+                plan.config.display()
+            ))
+        }
+        (_, ConfigKind::File) => std::fs::read_to_string(&plan.config)
+            .map_err(|e| format!("{}: {e}", plan.config.display()))?,
+        _ => {
+            return Err(format!(
+                "{}: no longer a regular file; nothing written",
+                plan.config.display()
+            ))
+        }
     };
     let written = match plan.action {
         Action::Prepend => format!("{}{existing}", plan.text),
@@ -216,6 +232,11 @@ pub fn describe(plan: &Plan) -> String {
             plan.app
         ),
         Action::Missing => format!("{}: {}; nothing is created", plan.app, plan.text),
+        Action::NotAFile => format!(
+            "{}: {} is not a regular file; nothing is written",
+            plan.app,
+            plan.config.display()
+        ),
     }
 }
 
@@ -383,6 +404,64 @@ mod tests {
             plan_one(wiring("hyprland"), Path::new("/s"), true)
         });
         assert_eq!(declarative.action, Action::Missing);
+    }
+
+    #[test]
+    fn an_edit_whose_file_went_away_creates_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("hypr")).expect("mkdir");
+        let lua = dir.path().join("hypr/hyprland.lua");
+        std::fs::write(&lua, "-- mine\n").expect("write");
+        let plan = with_home(dir.path(), || {
+            plan_one(wiring("hyprland"), Path::new("/s"), false)
+        });
+        assert_eq!(plan.action, Action::Append);
+        std::fs::remove_file(&lua).expect("rm");
+
+        let mut store = riso_core::snapshot::Store::open(&dir.path().join("state")).expect("store");
+        let error = apply(&plan, &mut store).expect_err("file gone");
+        assert!(error.contains("no longer a regular file"), "{error}");
+        assert!(std::fs::symlink_metadata(&lua).is_err());
+    }
+
+    #[test]
+    fn a_create_whose_file_appeared_overwrites_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plan = with_home(dir.path(), || {
+            plan_one(wiring("kitty"), Path::new("/s"), false)
+        });
+        assert_eq!(plan.action, Action::Create);
+        std::fs::create_dir_all(dir.path().join("kitty")).expect("mkdir");
+        std::fs::write(&plan.config, "font_size 11\n").expect("write");
+
+        let mut store = riso_core::snapshot::Store::open(&dir.path().join("state")).expect("store");
+        let error = apply(&plan, &mut store).expect_err("file appeared");
+        assert!(error.contains("appeared since the plan"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&plan.config).expect("read"),
+            "font_size 11\n"
+        );
+    }
+
+    #[test]
+    fn a_dangling_link_is_managed_and_a_directory_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("hypr")).expect("mkdir");
+        std::os::unix::fs::symlink(
+            dir.path().join("gone.lua"),
+            dir.path().join("hypr/hyprland.lua"),
+        )
+        .expect("symlink");
+        std::fs::create_dir_all(dir.path().join("kitty/kitty.conf")).expect("mkdir");
+        let (lua, kitty) = with_home(dir.path(), || {
+            (
+                plan_one(wiring("hyprland"), Path::new("/s"), false),
+                plan_one(wiring("kitty"), Path::new("/s"), false),
+            )
+        });
+        assert_eq!(lua.action, Action::Managed);
+        assert_eq!(kitty.action, Action::NotAFile);
+        assert!(!actionable(&kitty));
     }
 
     #[test]

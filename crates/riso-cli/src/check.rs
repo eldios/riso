@@ -537,26 +537,36 @@ fn wire(wiring: &'static Wiring, current: &Path) -> Check {
         };
     }
 
-    let (ok, detail, hint) = if !config.is_file() && !wiring.create {
-        (
+    let kind = config_kind(&config);
+    let (ok, detail, hint) = match kind {
+        ConfigKind::Absent if !wiring.create => (
             false,
             missing_config(wiring, &config),
             uncreated_hint(wiring),
-        )
-    } else if !config.is_file() {
-        (
+        ),
+        ConfigKind::Absent => (
             false,
             format!("{} does not exist", config.display()),
             format!("please create it and add:\n    {line}"),
-        )
-    } else if includes_riso(&config, wiring) {
-        (true, config.display().to_string(), String::new())
-    } else {
-        (
+        ),
+        ConfigKind::Other => (
+            false,
+            format!("{} is not a regular file", config.display()),
+            String::new(),
+        ),
+        _ if config.is_file() && includes_riso(&config, wiring) => {
+            (true, config.display().to_string(), String::new())
+        }
+        ConfigKind::Symlink => (
+            false,
+            format!("{} is a symlink, managed elsewhere", config.display()),
+            format!("please add to its source:\n    {line}"),
+        ),
+        ConfigKind::File => (
             false,
             format!("{} does not read riso's fragment", config.display()),
             format!("please add to it:\n    {line}"),
-        )
+        ),
     };
     Check {
         section: "applications".to_owned(),
@@ -565,6 +575,27 @@ fn wire(wiring: &'static Wiring, current: &Path) -> Check {
         ok,
         detail,
         hint,
+    }
+}
+
+/// What sits at a config path, seen without reading it or following a
+/// link: reading a FIFO would block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigKind {
+    Absent,
+    File,
+    Symlink,
+    /// A directory, FIFO, socket or device.
+    Other,
+}
+
+pub(crate) fn config_kind(path: &Path) -> ConfigKind {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ConfigKind::Absent,
+        Err(_) => ConfigKind::Other,
+        Ok(meta) if meta.file_type().is_symlink() => ConfigKind::Symlink,
+        Ok(meta) if meta.is_file() => ConfigKind::File,
+        Ok(_) => ConfigKind::Other,
     }
 }
 

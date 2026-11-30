@@ -66,7 +66,12 @@ fn run_wire(
         }
     }
     if human {
-        println!("{wired} wired, {skipped} left as they were; riso restore undoes it");
+        let undo = if wired > 0 {
+            "; riso restore undoes it"
+        } else {
+            ""
+        };
+        println!("{wired} wired, {skipped} left as they were{undo}");
     }
     Ok(())
 }

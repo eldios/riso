@@ -84,3 +84,33 @@ fn the_omarchy_desktop_hands_wiring_to_the_desktop() {
     let run = sb.riso(&["config", "check", "--desktop", "omarchy"]);
     assert!(out(&run).contains("omarchy"), "stdout: {}", out(&run));
 }
+
+#[test]
+fn a_dangling_hyprland_lua_link_is_reported_as_managed_elsewhere() {
+    let sb = Sandbox::new();
+    sb.fake_bin("Hyprland");
+    sb.write(".config/hypr/hyprland.conf", "# mine\n");
+    std::os::unix::fs::symlink(
+        sb.home().join("gone.lua"),
+        sb.home().join(".config/hypr/hyprland.lua"),
+    )
+    .expect("symlink");
+    let run = sb.riso(&["config", "check", "hyprland"]);
+    assert!(!run.status.success());
+    assert!(
+        out(&run).contains("is a symlink, managed elsewhere"),
+        "stdout: {}",
+        out(&run)
+    );
+    let run = sb.riso(&["config", "wire", "hyprland", "--yes"]);
+    assert!(
+        out(&run).contains("managed elsewhere"),
+        "stdout: {}",
+        out(&run)
+    );
+    assert!(
+        out(&run).contains("0 wired, 1 left as they were\n"),
+        "stdout: {}",
+        out(&run)
+    );
+}
