@@ -65,3 +65,55 @@ fn config_check_probes_the_catalog_the_option_names() {
         out(&run)
     );
 }
+
+#[test]
+fn a_preview_lands_only_in_the_preview_cache() {
+    let sb = Sandbox::new();
+    sb.real_bin("curl");
+    let image = sb.write("served/p.png", "png");
+    let index = sb.write(
+        "mirror/index.json",
+        &format!(
+            r#"{{"themes":[{{"name":"../outside","repo":"https://example.invalid/m.git","preview":"file://{}"}}]}}"#,
+            image.display()
+        ),
+    );
+    let url = format!("file://{}", index.display());
+
+    let run = sb.riso(&["carousel-data", "catalog", "--catalog", &url]);
+
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let cache = sb.home().join(".cache/riso");
+    assert!(
+        !cache.join("outside.png").exists(),
+        "a preview was written outside {}",
+        cache.join("previews").display()
+    );
+    assert!(
+        out(&run).contains("\t\t"),
+        "no preview expected: {}",
+        out(&run)
+    );
+}
+
+#[test]
+fn a_catalog_entry_must_point_at_an_https_repository() {
+    let sb = Sandbox::new();
+    sb.real_bin("curl");
+    sb.real_bin("git");
+    let repo = sb.git_theme_repo("local");
+    let index = sb.write(
+        "mirror/index.json",
+        &format!(
+            r#"{{"themes":[{{"name":"local","repo":"file://{}"}}]}}"#,
+            repo.display()
+        ),
+    );
+    let url = format!("file://{}", index.display());
+
+    let run = sb.riso(&["theme", "install", "local", "--catalog", &url]);
+
+    assert!(!run.status.success(), "stdout: {}", out(&run));
+    assert!(err(&run).contains("https"), "stderr: {}", err(&run));
+    assert!(!sb.home().join(".config/riso/themes/local").exists());
+}

@@ -104,34 +104,59 @@ pub fn catalog_rows(exec: &dyn riso_core::reload::Executor, index_url: &str) -> 
         .filter(|entry| entry.yanked.is_none())
         .map(|entry| Row {
             label: entry.name.clone(),
-            preview: entry
-                .preview
+            preview: cache
                 .as_deref()
-                .zip(cache.as_deref())
-                .and_then(|(url, cache)| fetch_preview(url, cache, &entry.name)),
+                .and_then(|cache| preview_target(cache, entry))
+                .and_then(|(url, target)| fetch_preview(url, &target)),
             value: entry.name.clone(),
         })
         .collect()
 }
 
-fn fetch_preview(url: &str, cache: &Path, name: &str) -> Option<PathBuf> {
-    let extension = url
-        .rsplit('.')
-        .next()
-        .filter(|e| e.len() <= 4)
-        .unwrap_or("img");
-    let target = cache.join(format!("{name}.{extension}"));
-    if target.is_file() {
-        return Some(target);
+/// Image types a picker shows as a preview.
+const PREVIEW_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp"];
+
+/// Where an entry's preview is cached, with the URL to fetch it from.
+///
+/// Only an https image, under the entry's name when that name is safe as a
+/// file name: anything else in the index has no preview, so no index can
+/// make riso write outside the cache or fetch from the local disk.
+fn preview_target<'a>(cache: &Path, entry: &'a catalog::Entry) -> Option<(&'a str, PathBuf)> {
+    let url = entry.preview.as_deref()?;
+    if !url.starts_with("https://") || !catalog::is_safe_name(&entry.name) {
+        return None;
     }
-    std::fs::create_dir_all(cache).ok()?;
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    PREVIEW_EXTENSIONS
+        .contains(&extension.as_str())
+        .then(|| (url, cache.join(format!("{}.{extension}", entry.name))))
+}
+
+fn fetch_preview(url: &str, target: &Path) -> Option<PathBuf> {
+    if target.is_file() {
+        return Some(target.to_path_buf());
+    }
+    std::fs::create_dir_all(target.parent()?).ok()?;
     let status = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "10", "-o"])
-        .arg(&target)
+        .args([
+            "--fail",
+            "--silent",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "10",
+            "--output",
+        ])
+        .arg(target)
+        .arg("--url")
         .arg(url)
         .status()
         .ok()?;
-    status.success().then_some(target)
+    status.success().then(|| target.to_path_buf())
 }
 
 /// The wallpaper in use, when the link resolves.
@@ -170,4 +195,42 @@ pub(crate) fn run(what: &str, current: bool, catalog: &str) -> Result<(), String
         println!("{}\t{preview}\t{}", row.label, row.value);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, preview: &str) -> catalog::Entry {
+        catalog::Entry {
+            name: name.to_owned(),
+            repo: "https://x/y.git".to_owned(),
+            description: String::new(),
+            rev: None,
+            yanked: None,
+            preview: Some(preview.to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_preview_is_an_https_image_cached_under_a_safe_name() {
+        let cache = Path::new("/cache");
+        assert_eq!(
+            preview_target(cache, &entry("nord", "https://x/p/Nord.PNG?v=2")),
+            Some(("https://x/p/Nord.PNG?v=2", cache.join("nord.png")))
+        );
+        for (name, url) in [
+            ("../up", "https://x/p.png"),
+            ("nord", "file:///x/p.png"),
+            ("nord", "http://x/p.png"),
+            ("nord", "https://x/p.sh"),
+            ("nord", "https://x/p"),
+        ] {
+            assert_eq!(
+                preview_target(cache, &entry(name, url)),
+                None,
+                "{name} {url}"
+            );
+        }
+    }
 }

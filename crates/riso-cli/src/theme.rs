@@ -310,6 +310,7 @@ fn resolve_source(source: &str, index_url: &str) -> Result<(String, Option<Strin
             "'{source}' was withdrawn from the catalog: {reason}"
         ));
     }
+    entry.check().map_err(|e| e.to_string())?;
     Ok((entry.repo.clone(), entry.rev.clone()))
 }
 
@@ -573,12 +574,22 @@ fn update(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let rev = index
-            .as_ref()
-            .and_then(|i| i.find(&theme))
-            .and_then(|e| e.rev.clone());
         voice.progress(&format!("[{}/{total}] {theme}: fetching... ", i + 1));
-        update_one(path, &theme, rev.as_deref(), trust, &voice, &mut tally)?;
+        let entry = index.as_ref().and_then(|i| i.find(&theme));
+        match entry.map(catalog::Entry::pin).transpose() {
+            Ok(rev) => update_one(path, &theme, rev.flatten(), trust, &voice, &mut tally)?,
+            Err(error) => {
+                tally.failed += 1;
+                voice.problem(
+                    theme.as_str(),
+                    &format!("failed: {error}"),
+                    &error.to_string(),
+                );
+                tally
+                    .report
+                    .push(serde_json::json!({ "theme": theme, "result": "failed" }));
+            }
+        }
     }
 
     voice.say(&format!(

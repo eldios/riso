@@ -24,6 +24,10 @@ pub enum CatalogError {
     Installed(String),
     #[error("nothing named '{0}' is installed")]
     NotInstalled(String),
+    #[error("catalog entry {name:?} is unusable: {why}")]
+    Unusable { name: String, why: &'static str },
+    #[error("'{0}' names no commit in the repository")]
+    Revision(String),
     #[error("'{0}' does not look like a theme: no colors.toml")]
     NotATheme(PathBuf),
     #[error("'{0}' was installed by a package manager and is read-only to riso")]
@@ -60,6 +64,41 @@ pub struct Index {
     pub themes: Vec<Entry>,
 }
 
+/// The one transport a catalog entry may name: the index is fetched from
+/// the network, so it must not point riso at the local disk or at a
+/// transport that runs a command.
+const CATALOG_SCHEME: &str = "https://";
+
+impl Entry {
+    /// Refuse an entry whose values cannot safely become a directory name,
+    /// a clone URL or a revision.
+    pub fn check(&self) -> Result<(), CatalogError> {
+        let unusable = |why| CatalogError::Unusable {
+            name: self.name.clone(),
+            why,
+        };
+        if !is_safe_name(&self.name) {
+            return Err(unusable("its name is not usable as a directory name"));
+        }
+        if !self.repo.starts_with(CATALOG_SCHEME) {
+            return Err(unusable("its repo is not an https URL"));
+        }
+        self.pin().map(|_| ())
+    }
+
+    /// The revision the entry pins, refused when git would read it as an
+    /// option.
+    pub fn pin(&self) -> Result<Option<&str>, CatalogError> {
+        match self.rev.as_deref() {
+            Some(rev) if rev.is_empty() || rev.starts_with('-') => Err(CatalogError::Unusable {
+                name: self.name.clone(),
+                why: "its rev is not a revision",
+            }),
+            rev => Ok(rev),
+        }
+    }
+}
+
 impl Index {
     pub fn parse(json: &str) -> Result<Self, CatalogError> {
         Ok(serde_json::from_str(json)?)
@@ -83,6 +122,7 @@ pub fn fetch_index(exec: &dyn Executor, url: &str) -> Result<Index, CatalogError
             "--silent".to_owned(),
             "--show-error".to_owned(),
             "--location".to_owned(),
+            "--url".to_owned(),
             url.to_owned(),
         ],
     )?;
@@ -276,6 +316,8 @@ pub fn install_from_git(
         Some(_) => {}
         None => args.push("--depth=1".to_owned()),
     }
+    // `--` keeps a repository that starts with a dash from being an option.
+    args.push("--".to_owned());
     args.push(repo.to_owned());
     args.push(destination.to_string_lossy().into_owned());
 
@@ -288,19 +330,16 @@ pub fn install_from_git(
     }
 
     if let Some(rev) = rev {
-        let checkout = exec.capture(
-            "git",
-            &[
-                "-C".to_owned(),
-                destination.to_string_lossy().into_owned(),
-                "checkout".to_owned(),
-                "--quiet".to_owned(),
-                rev.to_owned(),
-            ],
-        );
+        let git = |args: &[&str]| {
+            let mut full = vec!["-C".to_owned(), destination.to_string_lossy().into_owned()];
+            full.extend(args.iter().map(|a| (*a).to_owned()));
+            exec.capture("git", &full)
+        };
+        let checkout =
+            commit_of(&git, rev).and_then(|commit| Ok(git(&["checkout", "--quiet", &commit])?));
         if let Err(error) = checkout {
             let _ = std::fs::remove_dir_all(&destination);
-            return Err(error.into());
+            return Err(error);
         }
     }
 
@@ -353,7 +392,8 @@ pub fn update_from_git(
             // A pinned revision may be beyond a shallow clone's horizon.
             git(&["fetch", "--quiet", "--unshallow", "origin"])
                 .or_else(|_| git(&["fetch", "--quiet", "origin"]))?;
-            git(&["checkout", "--quiet", rev])?;
+            let commit = commit_of(&git, rev)?;
+            git(&["checkout", "--quiet", &commit])?;
         }
         None => {
             git(&["fetch", "--quiet", "--depth=1", "origin", "HEAD"])?;
@@ -366,6 +406,32 @@ pub fn update_from_git(
         return Ok(Updated::Current);
     }
     Ok(Updated::Moved { from, to })
+}
+
+/// The commit `rev` names, resolved before anything is checked out.
+///
+/// `--end-of-options` keeps a revision that starts with a dash from being
+/// read as an option, and checking out the resolved hash instead of `rev`
+/// keeps it from being read as a path or a branch to create.
+fn commit_of(
+    git: &dyn Fn(&[&str]) -> Result<String, ReloadError>,
+    rev: &str,
+) -> Result<String, CatalogError> {
+    let wanted = format!("{rev}^{{commit}}");
+    let resolved = git(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &wanted,
+    ])
+    .map_err(|_| CatalogError::Revision(rev.to_owned()))?;
+    let commit = resolved.trim();
+    let is_hash = matches!(commit.len(), 40 | 64) && commit.chars().all(|c| c.is_ascii_hexdigit());
+    if !is_hash {
+        return Err(CatalogError::Revision(rev.to_owned()));
+    }
+    Ok(commit.to_owned())
 }
 
 /// Put a theme back to the revision it was on before an update.
@@ -676,6 +742,7 @@ mod tests {
         let empty = tempfile::tempdir().expect("tempdir");
         theme_at(empty.path(), "seeded");
         let recorder = RecordingExecutor::default();
+        recorder.will_output(&["", SHA]);
         let _ = install_from_git(
             &recorder,
             "https://x/y.git",
@@ -686,7 +753,7 @@ mod tests {
         );
         let calls = recorder.calls();
         assert!(
-            calls[0].starts_with("git clone --quiet https://x/y.git"),
+            calls[0].starts_with("git clone --quiet -- https://x/y.git"),
             "got {}",
             calls[0]
         );
@@ -694,7 +761,116 @@ mod tests {
             !calls[0].contains("--depth"),
             "a pinned revision needs history"
         );
-        assert!(calls[1].contains("checkout --quiet v1"));
+        assert!(calls[2].contains(&format!("checkout --quiet {SHA}")));
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn keeps_index_values_out_of_git_option_positions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recorder = RecordingExecutor::default();
+        recorder.will_output(&["", &format!("{SHA}\n")]);
+        let _ = install_from_git(
+            &recorder,
+            "https://x/y.git",
+            Some("v1"),
+            "pinned",
+            dir.path(),
+            PALETTE_FILE,
+        );
+
+        let destination = dir.path().join("pinned");
+        let calls = recorder.calls();
+        assert_eq!(
+            calls[0],
+            format!(
+                "git clone --quiet -- https://x/y.git {}",
+                destination.display()
+            )
+        );
+        assert!(
+            calls[1].ends_with("rev-parse --verify --quiet --end-of-options v1^{commit}"),
+            "got {}",
+            calls[1]
+        );
+        assert!(
+            calls[2].ends_with(&format!("checkout --quiet {SHA}")),
+            "got {}",
+            calls[2]
+        );
+    }
+
+    #[test]
+    fn a_revision_that_names_no_commit_is_never_checked_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recorder = RecordingExecutor::default();
+        recorder.will_output(&["", "not a commit\n"]);
+        let result = install_from_git(
+            &recorder,
+            "https://x/y.git",
+            Some("v1"),
+            "pinned",
+            dir.path(),
+            PALETTE_FILE,
+        );
+
+        assert!(
+            matches!(result, Err(CatalogError::Revision(_))),
+            "{result:?}"
+        );
+        assert!(!recorder.calls().iter().any(|c| c.contains("checkout")));
+        assert!(!dir.path().join("pinned").exists());
+    }
+
+    #[test]
+    fn an_update_checks_out_the_commit_a_pinned_revision_resolves_to() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join(".git")).expect("mkdir");
+        let recorder = RecordingExecutor::default();
+        let from = "fedcba9876543210fedcba9876543210fedcba98";
+        recorder.will_output(&[from, "", &format!("{SHA}\n"), "", SHA]);
+
+        let updated = update_from_git(&recorder, dir.path(), Some("v2")).expect("update");
+
+        assert_eq!(
+            updated,
+            Updated::Moved {
+                from: from.to_owned(),
+                to: SHA.to_owned()
+            }
+        );
+        let calls = recorder.calls();
+        assert!(calls[2].ends_with("rev-parse --verify --quiet --end-of-options v2^{commit}"));
+        assert!(calls[3].ends_with(&format!("checkout --quiet {SHA}")));
+    }
+
+    #[test]
+    fn an_index_entry_is_checked_before_it_reaches_git_or_the_disk() {
+        let entry = |name: &str, repo: &str, rev: Option<&str>| Entry {
+            name: name.to_owned(),
+            repo: repo.to_owned(),
+            description: String::new(),
+            rev: rev.map(str::to_owned),
+            yanked: None,
+            preview: None,
+        };
+        assert!(entry("rose-pine", "https://x/y.git", Some("v1"))
+            .check()
+            .is_ok());
+        for bad in [
+            entry("../escape", "https://x/y.git", None),
+            entry("ok", "file:///srv/y.git", None),
+            entry("ok", "ssh://x/y.git", None),
+            entry("ok", "-https://x/y.git", None),
+            entry("ok", "https://x/y.git", Some("--orphan")),
+            entry("ok", "https://x/y.git", Some("")),
+        ] {
+            assert!(
+                matches!(bad.check(), Err(CatalogError::Unusable { .. })),
+                "{bad:?} passed"
+            );
+        }
     }
 
     #[test]
@@ -752,6 +928,9 @@ mod tests {
                         program.to_owned(),
                         "pathspec 'v9.9.9' did not match".to_owned(),
                     ));
+                }
+                if args.iter().any(|a| a == "rev-parse") {
+                    return Ok(SHA.to_owned());
                 }
                 Ok(String::new())
             }

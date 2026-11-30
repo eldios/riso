@@ -297,6 +297,10 @@ catalog:
 .BR "theme update" " and " "config check" .
 Defaults to
 .IR https://catalog.riso.re/index.json .
+A catalog entry is used only when its name is a plain directory name and
+its repository and preview are
+.I https
+URLs; a pinned revision is resolved to a commit before it is checked out.
 .TP
 .BI \-\-desktop " NAME"
 One of
