@@ -238,3 +238,39 @@ fn the_gui_catalog_picker_installs_with_the_options_it_was_given() {
         "{apply}"
     );
 }
+
+#[test]
+fn theme_set_names_a_wired_fragment_it_did_not_produce() {
+    let sb = Sandbox::new();
+    sb.theme("tokyo-night");
+    sb.fake_bin("hyprlock");
+    let wire = sb.riso(&["config", "wire", "hyprlock", "--yes"]);
+    assert!(wire.status.success(), "stderr: {}", err(&wire));
+
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(
+        !err(&run).contains("no theme file or template"),
+        "{}",
+        err(&run)
+    );
+
+    let run = sb.riso(&[
+        "theme",
+        "set",
+        "tokyo-night",
+        "--desktop",
+        "none",
+        "--no-builtin",
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let config = sb.home().join(".config/hypr/hyprlock.conf");
+    let fragment = sb.state().join("current/theme/hyprlock.conf");
+    let expected = format!(
+        "riso: {} includes {}, which no theme file or template produced",
+        config.display(),
+        fragment.display()
+    );
+    assert!(err(&run).contains(&expected), "stderr: {}", err(&run));
+    assert!(!fragment.exists());
+}

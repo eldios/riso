@@ -243,6 +243,10 @@ is what lets an author overrule the generator on the file they care
 about. Fonts are tokens like colours, so a theme carries its own
 typography instead of leaving it to a setting somewhere else.
 
+`--no-builtin` drops layer 4, so an application with no file from the
+theme and no user template gets no fragment. Its include then points at
+nothing, and `riso theme set` names each config and missing fragment.
+
 ### Your configuration stays yours
 
 `riso` renders fragments into its own tree and never rewrites an

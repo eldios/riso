@@ -8,6 +8,7 @@ use riso_core::desktop::Desktop;
 use riso_core::reload::ProcessExecutor;
 use riso_core::validate;
 
+use crate::check;
 use crate::cli::ThemeAction;
 use crate::data;
 use crate::output::{emit, report_warnings, OutputFormat};
@@ -230,6 +231,13 @@ fn build_request(name: String, options: SetOptions) -> Result<Request, String> {
 fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
     let applied = apply(request, &ProcessExecutor).map_err(|e| e.to_string())?;
     report_warnings(&applied.warnings);
+    for (config, fragment) in check::unproduced_fragments(&check::config_home(), &applied.target) {
+        eprintln!(
+            "riso: {} includes {}, which no theme file or template produced",
+            config.display(),
+            fragment.display()
+        );
+    }
     let desktop = request.desktop.name();
     let plugins: Vec<_> = applied
         .plugins

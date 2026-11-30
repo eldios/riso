@@ -376,6 +376,10 @@ Write the files without telling the desktop or running
 .B \-\-no\-builtin
 Ignore the templates compiled into
 .BR riso .
+An application with neither a file from the theme nor a user template
+then gets no fragment, and
+.B theme set
+names each wired config whose fragment is missing.
 .TP
 .BI \-\-into " DIR"
 Where

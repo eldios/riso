@@ -52,6 +52,7 @@ install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_datadir}/doc/%{name}/READM
 - config check and config wire ignore commented-out include lines; dev render re-renders what an earlier run left
 - config check and config wire wire Hyprland only through hyprland.lua and never create it; remove by hand a source line for current/theme/hyprland.conf that riso 0.8.0 added to hyprland.conf
 - config wire writes nothing when a config was created, changed or removed between its plan and the confirmation, and leaves no record for riso restore after such a refusal
+- theme set names each wired config whose fragment it did not produce, as happens with --no-builtin
 - carousel-data catalog fails with an error on a catalog address starting with @ instead of listing nothing
 - writes keep a replaced file's permissions and never follow a planted temporary link; the carousel no longer uses the shared temporary directory
 - plugin remove only removes installed plugins; RISO_CATALOG sets the catalog index

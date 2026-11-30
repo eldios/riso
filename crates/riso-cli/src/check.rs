@@ -218,17 +218,45 @@ fn tool(name: &str, required: bool, purpose: &str, remedy: &str) -> Check {
 /// wiring's fragment. A commented-out line, an old path left in a note,
 /// reads nothing.
 pub(crate) fn includes_riso(config: &Path, wiring: &Wiring) -> bool {
+    has_live_line(config, wiring, |line| {
+        line.contains("/riso/") && line.contains(wiring.fragment)
+    })
+}
+
+/// Whether `config` has a line that is not commented out and `matches`.
+fn has_live_line(config: &Path, wiring: &Wiring, matches: impl Fn(&str) -> bool) -> bool {
     let comment = wiring.comment.0.trim();
     std::fs::read_to_string(config)
         .map(|text| {
             text.lines().any(|line| {
                 let line = line.trim_start();
-                (comment.is_empty() || !line.starts_with(comment))
-                    && line.contains("/riso/")
-                    && line.contains(wiring.fragment)
+                (comment.is_empty() || !line.starts_with(comment)) && matches(line)
             })
         })
         .unwrap_or(false)
+}
+
+/// Configs under `config_home` wired to a fragment in `current` that is not
+/// there, as (config, fragment) pairs: the application reads nothing from
+/// riso until a theme file or a template produces it.
+pub(crate) fn unproduced_fragments(config_home: &Path, current: &Path) -> Vec<(PathBuf, PathBuf)> {
+    WIRINGS
+        .iter()
+        .filter_map(|wiring| {
+            let config = config_home.join(wiring.config);
+            let fragment = current.join(wiring.fragment);
+            if std::fs::symlink_metadata(&fragment).is_ok() {
+                return None;
+            }
+            let wired = if wiring.link {
+                std::fs::read_link(&config).is_ok_and(|target| target == fragment)
+            } else {
+                let needle = fragment.to_string_lossy();
+                has_live_line(&config, wiring, |line| line.contains(needle.as_ref()))
+            };
+            wired.then_some((config, fragment))
+        })
+        .collect()
 }
 
 /// One check, picked by name: a tool, a section, or an application,
@@ -647,5 +675,51 @@ pub fn print(checks: &[Check]) {
                 println!("  {dim}{line}{reset}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_live_wiring_to_a_missing_fragment_is_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (home, current) = (dir.path().join("config"), dir.path().join("current"));
+        std::fs::create_dir_all(home.join("hypr")).expect("mkdir");
+        std::fs::create_dir_all(home.join("kitty")).expect("mkdir");
+        std::fs::create_dir_all(home.join("noctalia/palettes")).expect("mkdir");
+        std::fs::create_dir_all(&current).expect("mkdir");
+        let at = |name: &str| current.join(name).display().to_string();
+        std::fs::write(
+            home.join("hypr/hyprlock.conf"),
+            format!("source = {}\n", at("hyprlock.conf")),
+        )
+        .expect("hyprlock");
+        // Commented out, and present: neither is reported.
+        std::fs::write(
+            home.join("kitty/kitty.conf"),
+            format!("# include {}\n", at("kitty.conf")),
+        )
+        .expect("kitty");
+        std::fs::write(current.join("noctalia.json"), "{}").expect("fragment");
+        std::os::unix::fs::symlink(
+            current.join("noctalia.json"),
+            home.join("noctalia/palettes/riso.json"),
+        )
+        .expect("link");
+
+        assert_eq!(
+            unproduced_fragments(&home, &current),
+            vec![(
+                home.join("hypr/hyprlock.conf"),
+                current.join("hyprlock.conf")
+            )]
+        );
+
+        std::fs::remove_file(current.join("noctalia.json")).expect("rm");
+        assert_eq!(unproduced_fragments(&home, &current).len(), 2);
+        // A config wired to another state directory is not this apply's.
+        assert!(unproduced_fragments(&home, &dir.path().join("elsewhere")).is_empty());
     }
 }
