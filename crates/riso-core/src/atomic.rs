@@ -62,19 +62,32 @@ pub fn replace_existing(
         let _ = std::fs::remove_file(&temporary);
         return Ok(());
     }
-    if exchange(&temporary, target).is_ok() && is_file_with(&temporary, &ours, contents.as_bytes())
-    {
-        return fail(std::io::Error::other(
-            "changed since it was read; nothing written",
-        ));
-    }
-    // Which version sits where can no longer be confirmed: keep both.
     Err(IoError::Write(
         target.into(),
-        std::io::Error::other(format!(
-            "changed while being written; the other version is kept at {}",
-            temporary.display()
-        )),
+        undo_exchange(target, &temporary, &ours, contents.as_bytes()),
+    ))
+}
+
+/// Swap back what an exchange took out of `target`, now at `temporary`, but
+/// only while `target` still holds riso's file (`ours`, holding `written`): a
+/// version saved there after the exchange stays at the path.
+fn undo_exchange(
+    target: &Path,
+    temporary: &Path,
+    ours: &std::fs::Metadata,
+    written: &[u8],
+) -> std::io::Error {
+    if is_file_with(target, ours, written)
+        && exchange(temporary, target).is_ok()
+        && is_file_with(temporary, ours, written)
+    {
+        let _ = std::fs::remove_file(temporary);
+        return std::io::Error::other("changed since it was read; nothing written");
+    }
+    // Which version sits where can no longer be confirmed: keep both.
+    std::io::Error::other(format!(
+        "changed while being written; the other version is kept at {}",
+        temporary.display()
     ))
 }
 
@@ -322,6 +335,39 @@ mod tests {
             std::fs::read_to_string(&target).expect("read"),
             "saved meanwhile"
         );
+        only_the_target_is_left(dir.path());
+    }
+
+    #[test]
+    fn undoing_an_exchange_keeps_a_version_saved_after_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("hyprland.lua");
+        let temporary = dir.path().join(".hyprland.lua.riso-tmp");
+        // After the exchange: riso's file at the path, the user's at the
+        // temporary name. Then an editor saves a third version by rename.
+        std::fs::write(&target, "riso").expect("ours");
+        let ours = std::fs::metadata(&target).expect("stat");
+        std::fs::write(&temporary, "v2").expect("theirs");
+        write_atomic(&target, "v3").expect("save");
+
+        let error = undo_exchange(&target, &temporary, &ours, b"riso");
+        assert!(error.to_string().contains("kept at"), "{error}");
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "v3");
+        assert_eq!(std::fs::read_to_string(&temporary).expect("read"), "v2");
+    }
+
+    #[test]
+    fn undoing_an_exchange_puts_the_read_file_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("hyprland.lua");
+        let temporary = dir.path().join(".hyprland.lua.riso-tmp");
+        std::fs::write(&target, "riso").expect("ours");
+        let ours = std::fs::metadata(&target).expect("stat");
+        std::fs::write(&temporary, "v2").expect("theirs");
+
+        let error = undo_exchange(&target, &temporary, &ours, b"riso");
+        assert!(error.to_string().contains("changed since"), "{error}");
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "v2");
         only_the_target_is_left(dir.path());
     }
 

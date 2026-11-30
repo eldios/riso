@@ -46,6 +46,10 @@ pub struct Plan {
     pub text: String,
     /// What a Link action points the config at.
     pub target: PathBuf,
+    /// The contents an Append or Prepend was planned on; an edit applies
+    /// only to these, so a file changed at the prompt is never edited.
+    #[serde(skip)]
+    pub seen: String,
 }
 
 fn text_for(wiring: &Wiring, current: &Path) -> String {
@@ -87,6 +91,7 @@ fn plan_one(wiring: &'static Wiring, current: &Path, declarative: bool) -> Plan 
         action,
         text,
         target: target.clone(),
+        seen: String::new(),
     };
     if wiring.link {
         return plan(
@@ -109,11 +114,15 @@ fn plan_one(wiring: &'static Wiring, current: &Path, declarative: bool) -> Plan 
         ConfigKind::Symlink => Action::Managed,
         ConfigKind::File => {
             let content = std::fs::read_to_string(&config).unwrap_or_default();
-            match wiring.conflict {
+            let action = match wiring.conflict {
                 Some(token) if content.contains(token) => Action::Manual,
                 _ if wiring.prepend => Action::Prepend,
                 _ => Action::Append,
-            }
+            };
+            return Plan {
+                seen: content,
+                ..plan(action, text_for(wiring, current))
+            };
         }
     };
     plan(action, text_for(wiring, current))
@@ -214,9 +223,9 @@ enum Publish {
     },
 }
 
-/// Look at the file again, since it may have gone or appeared between the
-/// plan and the confirmation, and work out what to write. Only a Create
-/// publishes a new file, and an edit never turns into one.
+/// Look at the file again, since it may have gone, appeared or changed
+/// between the plan and the confirmation, and work out what to write. Only a
+/// Create publishes a new file, and an edit applies only to what was planned.
 fn prepare(plan: &Plan) -> Result<Publish, String> {
     use std::io::Read;
 
@@ -236,6 +245,12 @@ fn prepare(plan: &Plan) -> Result<Publish, String> {
             let mut file = std::fs::File::open(&plan.config).map_err(at)?;
             let mut existing = String::new();
             file.read_to_string(&mut existing).map_err(at)?;
+            if existing != plan.seen {
+                return Err(format!(
+                    "{}: changed since the plan; nothing written, run config wire again",
+                    plan.config.display()
+                ));
+            }
             (existing, Some(file.metadata().map_err(at)?))
         }
         _ => {
@@ -349,6 +364,7 @@ mod tests {
             action: Action::Append,
             text: "include /s/kitty.conf\n".to_owned(),
             target: PathBuf::new(),
+            seen: String::new(),
         };
         let mut store = riso_core::snapshot::Store::open(&dir.path().join("state")).expect("store");
 
@@ -481,6 +497,27 @@ mod tests {
         let error = apply(&plan, &mut store).expect_err("file gone");
         assert!(error.contains("no longer a regular file"), "{error}");
         assert!(std::fs::symlink_metadata(&lua).is_err());
+    }
+
+    #[test]
+    fn an_edit_whose_file_changed_at_the_prompt_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("alacritty")).expect("mkdir");
+        let toml = dir.path().join("alacritty/alacritty.toml");
+        std::fs::write(&toml, "[font]\nsize = 11\n").expect("write");
+        let plan = with_home(dir.path(), || {
+            plan_one(wiring("alacritty"), Path::new("/s"), false)
+        });
+        assert_eq!(plan.action, Action::Append);
+        // The table the plan would add appears before the confirmation.
+        let edited = "[font]\nsize = 11\n[general]\nlive_config_reload = true\n";
+        std::fs::write(&toml, edited).expect("edit");
+
+        let mut store = riso_core::snapshot::Store::open(&dir.path().join("state")).expect("store");
+        let error = apply(&plan, &mut store).expect_err("changed");
+        assert!(error.contains("changed since the plan"), "{error}");
+        assert_eq!(std::fs::read_to_string(&toml).expect("read"), edited);
+        assert!(!store.owns(&toml));
     }
 
     #[test]
@@ -688,6 +725,7 @@ mod tests {
             action: Action::Prepend,
             text: "/* marker */\n@import \"x\";\n".to_owned(),
             target: PathBuf::new(),
+            seen: "window { color: red; }\n".to_owned(),
         };
         apply(&plan, &mut store).expect("apply");
         let written = std::fs::read_to_string(&config).expect("read");
