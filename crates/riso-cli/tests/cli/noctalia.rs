@@ -55,6 +55,86 @@ fn backgrounds_mode_hands_noctalia_its_fill_mode() {
 }
 
 #[test]
+fn a_mode_set_without_reload_reaches_noctalia_with_the_next_wallpaper_once() {
+    let sb = Sandbox::new();
+    sb.logging_bin("noctalia");
+    sb.theme("tokyo-night");
+    sb.riso(&[
+        "theme",
+        "set",
+        "tokyo-night",
+        "--desktop",
+        "none",
+        "--no-reload",
+    ]);
+    let image = sb.write("wall.png", "png");
+    let image = image.to_str().expect("utf8");
+
+    let run = sb.riso(&["backgrounds", "mode", "tile", "--no-reload"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert_eq!(sb.calls("noctalia"), "");
+
+    let run = sb.riso(&["backgrounds", "set", image]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let calls = sb.calls("noctalia");
+    assert!(
+        calls.contains(r#"msg config-set wallpaper.fill_mode "repeat""#),
+        "calls: {calls}"
+    );
+
+    // Delivered: the next wallpaper leaves Noctalia's own mode alone.
+    std::fs::remove_file(sb.home().join("calls-noctalia.log")).expect("rm");
+    let run = sb.riso(&["backgrounds", "set", image]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let calls = sb.calls("noctalia");
+    assert!(!calls.contains("config-set"), "calls: {calls}");
+}
+
+#[test]
+fn theme_set_hands_noctalia_a_mode_still_pending() {
+    let sb = Sandbox::new();
+    sb.logging_bin_then(
+        "noctalia",
+        "echo 'error: noctalia is not running' >&2\nexit 1\n",
+    );
+    sb.theme("tokyo-night");
+    sb.write(
+        ".local/share/riso/themes/tokyo-night/backgrounds/1.png",
+        "png",
+    );
+
+    let run = sb.riso(&["backgrounds", "mode", "stretch"]);
+    assert!(run.status.success(), "absent is no error: {}", err(&run));
+
+    sb.logging_bin("noctalia");
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let calls = sb.calls("noctalia");
+    assert!(
+        calls.contains(r#"msg config-set wallpaper.fill_mode "stretch""#),
+        "calls: {calls}"
+    );
+}
+
+#[test]
+fn a_running_noctalia_refusing_the_mode_is_an_error() {
+    let sb = Sandbox::new();
+    sb.logging_bin_then("noctalia", "echo 'error: unknown key'\nexit 1\n");
+    let run = sb.riso(&["backgrounds", "mode", "stretch"]);
+    assert!(!run.status.success());
+    assert!(
+        err(&run).contains("error: unknown key"),
+        "stderr: {}",
+        err(&run)
+    );
+    assert_eq!(
+        sb.riso(&["backgrounds", "mode"]).stdout,
+        b"stretch\n",
+        "the mode is recorded all the same"
+    );
+}
+
+#[test]
 fn wire_links_the_palette_and_restore_unlinks_it() {
     let sb = Sandbox::new();
     sb.fake_bin("noctalia");

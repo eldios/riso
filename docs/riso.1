@@ -180,6 +180,11 @@ and
 and Omarchy draws its own wallpaper in
 .B fill
 only, which riso says when another mode is chosen there.
+Noctalia keeps the mode in its own settings, so riso hands it over
+only when the mode changes: when
+.B \-\-no\-reload
+was given or no Noctalia was running, it goes with the next wallpaper
+riso draws. A running Noctalia refusing it is an error.
 .B \-\-no\-reload
 records the mode without drawing.
 .TP

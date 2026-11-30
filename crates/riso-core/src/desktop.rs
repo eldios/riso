@@ -190,18 +190,30 @@ impl Desktop {
     /// Hand the desktop's own wallpaper drawing a new scaling mode.
     ///
     /// Noctalia keeps one mode for every output and reloads when it is set;
-    /// its `config-set` takes a TOML value, hence the quotes. Omarchy always
-    /// fills and has no mode to set. Best effort, like the wallpaper itself.
-    pub fn set_background_mode(self, exec: &dyn Executor, mode: Mode) {
-        let _ = exec.run(
-            "noctalia",
-            &noctalia_args(&[
-                "msg",
-                "config-set",
-                "wallpaper.fill_mode",
-                &format!("\"{}\"", noctalia_fill_mode(mode)),
-            ]),
-        );
+    /// its `config-set` takes a TOML value, hence the quotes. No Noctalia
+    /// running is the normal case; a running one refusing the value is an
+    /// error. Omarchy always fills and has no mode to set.
+    pub fn set_background_mode(
+        self,
+        exec: &dyn Executor,
+        mode: Mode,
+    ) -> Result<ModeDelivery, ReloadError> {
+        let args = noctalia_args(&[
+            "msg",
+            "config-set",
+            "wallpaper.fill_mode",
+            &format!("\"{}\"", noctalia_fill_mode(mode)),
+        ]);
+        match exec.capture("noctalia", &args) {
+            Ok(_) => Ok(ModeDelivery::Delivered),
+            Err(ReloadError::Spawn(_, e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(ModeDelivery::NoInstance)
+            }
+            Err(ReloadError::Failed(_, message)) if message.contains(NOCTALIA_NOT_RUNNING) => {
+                Ok(ModeDelivery::NoInstance)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Whether the wallpaper this desktop draws itself can take `mode`.
@@ -263,6 +275,18 @@ impl Desktop {
 }
 
 /// Noctalia's name for a mode: `fill` is its `crop`, `tile` its `repeat`.
+/// Whether a scaling mode reached a running Noctalia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeDelivery {
+    Delivered,
+    NoInstance,
+}
+
+/// What `noctalia msg` prints when no instance owns its socket; a refused
+/// command prints its own `error:` line instead (src/ipc/ipc_client.cpp,
+/// v5.6.0).
+const NOCTALIA_NOT_RUNNING: &str = "noctalia is not running";
+
 fn noctalia_fill_mode(mode: Mode) -> &'static str {
     match mode {
         Mode::Fill => "crop",
@@ -427,7 +451,8 @@ mod tests {
         ];
         for (mode, value) in cases {
             let recorder = RecordingExecutor::default();
-            Desktop::Omarchy.set_background_mode(&recorder, mode);
+            let delivered = Desktop::Omarchy.set_background_mode(&recorder, mode);
+            assert_eq!(delivered.expect("delivered"), ModeDelivery::Delivered);
             assert_eq!(
                 recorder.calls(),
                 [format!(
@@ -435,6 +460,35 @@ mod tests {
                 )]
             );
         }
+    }
+
+    /// Fails every `capture` the way it is built to.
+    struct Failing(fn() -> ReloadError);
+
+    impl Executor for Failing {
+        fn run(&self, _: &str, _: &[String]) -> Result<(), ReloadError> {
+            Ok(())
+        }
+        fn capture(&self, _: &str, _: &[String]) -> Result<String, ReloadError> {
+            Err((self.0)())
+        }
+    }
+
+    #[test]
+    fn no_noctalia_is_no_delivery_and_a_refusal_is_an_error() {
+        let missing =
+            Failing(|| ReloadError::Spawn("noctalia".into(), std::io::ErrorKind::NotFound.into()));
+        let stopped = Failing(|| {
+            ReloadError::Failed("noctalia".into(), "error: noctalia is not running".into())
+        });
+        let refused = Failing(|| ReloadError::Failed("noctalia".into(), "error: no".into()));
+        for absent in [missing, stopped] {
+            let delivered = Desktop::Hyprland.set_background_mode(&absent, Mode::Tile);
+            assert_eq!(delivered.expect("absent"), ModeDelivery::NoInstance);
+        }
+        assert!(Desktop::Hyprland
+            .set_background_mode(&refused, Mode::Tile)
+            .is_err());
     }
 
     #[test]

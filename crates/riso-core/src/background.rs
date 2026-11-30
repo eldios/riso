@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::config::Config;
+use crate::desktop::{Desktop, ModeDelivery};
 use crate::error::IoError;
 use crate::reload::{Executor, ReloadError};
 
@@ -95,6 +96,8 @@ pub enum ModeError {
     Unknown(PathBuf, String),
     #[error(transparent)]
     Io(#[from] IoError),
+    #[error("the background mode did not reach the desktop: {0}")]
+    Deliver(#[from] ReloadError),
 }
 
 /// The scaling mode on record, `fill` when none was ever chosen.
@@ -117,6 +120,51 @@ pub fn mode(state: &Path) -> Result<Mode, ModeError> {
 /// Record `mode` as the one wallpapers are drawn with.
 pub fn set_mode(state: &Path, mode: Mode) -> Result<(), IoError> {
     crate::atomic::write_atomic(&state.join(MODE_FILE), &format!("{}\n", mode.name()))
+}
+
+/// Present while the recorded mode has not reached the desktop's own
+/// wallpaper drawing: set with `--no-reload`, with no Noctalia running, or
+/// refused by one.
+const MODE_PENDING_FILE: &str = "current/background.mode.pending";
+
+/// Hand `desktop` the recorded `mode` and keep track of whether it arrived.
+pub fn deliver_mode(
+    desktop: Desktop,
+    exec: &dyn Executor,
+    state: &Path,
+    mode: Mode,
+) -> Result<(), ModeError> {
+    let delivered = desktop.set_background_mode(exec, mode);
+    let arrived = matches!(delivered, Ok(ModeDelivery::Delivered));
+    set_mode_pending(state, !arrived)?;
+    delivered.map(|_| ()).map_err(ModeError::from)
+}
+
+/// Like `deliver_mode`, only when an earlier change has not arrived: the
+/// desktop keeps a mode of its own, so riso hands it one only when the user
+/// asked for a change.
+pub fn deliver_pending_mode(
+    desktop: Desktop,
+    exec: &dyn Executor,
+    state: &Path,
+    mode: Mode,
+) -> Result<(), ModeError> {
+    if !state.join(MODE_PENDING_FILE).exists() {
+        return Ok(());
+    }
+    deliver_mode(desktop, exec, state, mode)
+}
+
+/// Record whether the mode on record still has to reach the desktop.
+pub fn set_mode_pending(state: &Path, pending: bool) -> Result<(), IoError> {
+    let path = state.join(MODE_PENDING_FILE);
+    if pending {
+        return crate::atomic::write_atomic(&path, "");
+    }
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(IoError::Write(path, e)),
+        _ => Ok(()),
+    }
 }
 
 /// The configuration option a painter comes from, named in its errors.
@@ -411,6 +459,24 @@ mod tests {
         std::fs::write(dir.path().join(MODE_FILE), "zoom\n").expect("write");
         let error = mode(dir.path()).expect_err("unknown mode");
         assert!(error.to_string().contains("'zoom'"), "{error}");
+    }
+
+    #[test]
+    fn a_pending_mode_is_handed_over_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("current")).expect("mkdir");
+        let recorder = crate::reload::RecordingExecutor::default();
+
+        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path(), Mode::Tile)
+            .expect("nothing pending");
+        assert!(recorder.calls().is_empty());
+
+        set_mode_pending(dir.path(), true).expect("pending");
+        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path(), Mode::Tile)
+            .expect("delivered");
+        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path(), Mode::Tile)
+            .expect("nothing pending");
+        assert_eq!(recorder.calls().len(), 1, "{:?}", recorder.calls());
     }
 
     #[test]

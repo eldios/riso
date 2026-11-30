@@ -103,7 +103,7 @@ fn set_mode(
         println!("mode {}", mode.name());
     }
     if no_reload {
-        return Ok(());
+        return background::set_mode_pending(&state, true).map_err(|e| e.to_string());
     }
     let desktop = Desktop::detect();
     if !desktop.draws_in(mode) {
@@ -113,17 +113,26 @@ fn set_mode(
             mode.name()
         );
     }
-    desktop.set_background_mode(&ProcessExecutor, mode);
+    let delivered = background::deliver_mode(desktop, &ProcessExecutor, &state, mode);
     // The wallpaper on show is drawn again, so the new mode is seen now
     // rather than at the next change.
-    let Some(image) = background::current(&state.join("current/background")) else {
-        return Ok(());
+    let painted = match (
+        background::current(&state.join("current/background")),
+        painter(),
+    ) {
+        (Some(image), Some(painter)) => painter.paint(&ProcessExecutor, &image, mode),
+        _ => Ok(()),
     };
-    match painter() {
-        Some(painter) => painter
-            .paint(&ProcessExecutor, &image, mode)
-            .map_err(|e| e.to_string()),
-        None => Ok(()),
+    let failures: Vec<String> = [
+        delivered.err().map(|e| e.to_string()),
+        painted.err().map(|e| e.to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    match failures.as_slice() {
+        [] => Ok(()),
+        errors => Err(errors.join("; ")),
     }
 }
 
@@ -168,22 +177,21 @@ pub(crate) fn set_background(
     // failure is reported.
     let mut failures = Vec::new();
     if !no_reload {
-        let desktop = Desktop::detect().set_background(
-            &ProcessExecutor,
-            &image,
-            omarchy_shell_config().as_deref(),
-        );
-        let painted = painter().map(|painter| {
-            background::mode(state)
-                .map_err(|e| e.to_string())
-                .and_then(|mode| {
-                    painter
-                        .paint(&ProcessExecutor, &image, mode)
-                        .map_err(|e| e.to_string())
-                })
-        });
-        failures.extend(desktop.err().map(|e| e.to_string()));
-        failures.extend(painted.and_then(Result::err));
+        let desktop = Desktop::detect();
+        let shown =
+            desktop.set_background(&ProcessExecutor, &image, omarchy_shell_config().as_deref());
+        failures.extend(shown.err().map(|e| e.to_string()));
+        match background::mode(state) {
+            Ok(mode) => {
+                let delivered =
+                    background::deliver_pending_mode(desktop, &ProcessExecutor, state, mode);
+                failures.extend(delivered.err().map(|e| e.to_string()));
+                let painted =
+                    painter().map(|painter| painter.paint(&ProcessExecutor, &image, mode));
+                failures.extend(painted.and_then(Result::err).map(|e| e.to_string()));
+            }
+            Err(e) => failures.push(e.to_string()),
+        }
     }
     if !emit(output, &serde_json::json!({ "background": image }))? {
         println!("background {}", image.display());

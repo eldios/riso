@@ -218,7 +218,8 @@ with the new one:
 riso config set background-command "pkill -x swaybg; swaybg -i \"\$1\" -m \"\$2\" &"
 ```
 
-Noctalia takes the mode too; Omarchy always draws in `fill`.
+Noctalia takes the mode too, when it changes or with the next wallpaper
+if it was not running; Omarchy always draws in `fill`.
 
 A theme can pair an image with a loop under the same name:
 `backgrounds/1-road.png` and `backgrounds/loops/1-road.mp4`. When the

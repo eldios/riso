@@ -290,6 +290,7 @@ fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
     let failures: Vec<String> = [
         applied.reload_error.map(|e| e.to_string()),
         applied.painter_error.map(|e| e.to_string()),
+        applied.mode_error.map(|e| e.to_string()),
     ]
     .into_iter()
     .flatten()

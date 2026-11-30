@@ -85,9 +85,15 @@ impl Executor for ProcessExecutor {
             .map_err(|e| ReloadError::Spawn(program.to_owned(), e))?;
 
         if !output.status.success() {
+            // Some programs answer a refused request on stdout alone.
+            let said = if output.stderr.iter().all(u8::is_ascii_whitespace) {
+                &output.stdout
+            } else {
+                &output.stderr
+            };
             return Err(ReloadError::Failed(
                 program.to_owned(),
-                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                String::from_utf8_lossy(said).trim().to_owned(),
             ));
         }
         Ok(output.stdout)

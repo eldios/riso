@@ -74,11 +74,16 @@ impl Sandbox {
 
     /// A fake executable that appends its arguments to calls-<name>.log.
     pub fn logging_bin(&self, name: &str) {
+        self.logging_bin_then(name, "");
+    }
+
+    /// Like `logging_bin`, then runs `rest` as the rest of the script.
+    pub fn logging_bin_then(&self, name: &str, rest: &str) {
         use std::os::unix::fs::PermissionsExt;
         let path = self.home().join("bin").join(name);
         std::fs::write(
             &path,
-            format!("#!/bin/sh\necho \"$@\" >> \"$HOME/calls-{name}.log\"\n"),
+            format!("#!/bin/sh\necho \"$@\" >> \"$HOME/calls-{name}.log\"\n{rest}"),
         )
         .expect("write");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");

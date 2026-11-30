@@ -129,6 +129,8 @@ pub struct Applied {
     /// How the configured `background-command` failed, if it did. The
     /// theme is in place either way; the caller decides what to report.
     pub painter_error: Option<ReloadError>,
+    /// How handing the desktop a scaling mode still pending failed, if it did.
+    pub mode_error: Option<background::ModeError>,
     /// How telling the desktop failed, if it did. Like the painter's, it
     /// stops nothing that does not depend on it.
     pub reload_error: Option<ApplyError>,
@@ -195,6 +197,13 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
         // handing over the palette retints the shell, it does not change the
         // image. Best effort, like every other consumer of the theme.
         if let Some(image) = &applied.background {
+            applied.mode_error = background::deliver_pending_mode(
+                request.desktop,
+                exec,
+                &request.state_dir,
+                request.background_mode,
+            )
+            .err();
             let _ = request
                 .desktop
                 .set_background(exec, image, request.shell_config.as_deref());
