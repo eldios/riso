@@ -30,6 +30,8 @@ pub enum CatalogError {
     NotInstalled(String),
     #[error("catalog entry {name:?} is unusable: {why}")]
     Unusable { name: String, why: &'static str },
+    #[error("catalog address '{0}' starts with '@', which curl reads as a file listing URLs")]
+    UrlList(String),
     #[error("'{0}' names no commit in the repository")]
     Revision(String),
     #[error("'{0}' is not what was asked for: it has none of {1:?}")]
@@ -126,12 +128,23 @@ impl Index {
 /// elsewhere. curl honours `--disable` only in first position.
 pub const CURL_NO_CURLRC: &str = "--disable";
 
+/// Refuse a catalog address curl would not read as one URL: from curl
+/// 8.13, `--url @file` downloads every URL listed in the file, each to a
+/// file of its remote name (https://curl.se/docs/manpage.html#--url).
+pub fn check_index_url(url: &str) -> Result<(), CatalogError> {
+    if url.starts_with('@') {
+        return Err(CatalogError::UrlList(url.to_owned()));
+    }
+    Ok(())
+}
+
 /// Download a catalog index.
 ///
 /// Fetching goes through curl for the same reason cloning goes through git:
 /// TLS, proxies and redirects are solved problems that belong to the system,
 /// not to a ricing tool.
 pub fn fetch_index(exec: &dyn Executor, url: &str) -> Result<Index, CatalogError> {
+    check_index_url(url)?;
     let json = exec.capture(
         "curl",
         &[
@@ -1232,6 +1245,14 @@ mod tests {
     #[test]
     fn a_malformed_index_is_an_error() {
         assert!(Index::parse("not json").is_err());
+    }
+
+    #[test]
+    fn a_url_list_never_reaches_curl() {
+        let recorder = RecordingExecutor::default();
+        let error = fetch_index(&recorder, "@urls.txt").expect_err("refused");
+        assert!(matches!(error, CatalogError::UrlList(_)), "{error}");
+        assert!(recorder.calls().is_empty());
     }
 
     #[test]

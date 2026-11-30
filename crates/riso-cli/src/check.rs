@@ -420,6 +420,16 @@ fn rendered_check(current: &Path) -> Check {
 }
 
 fn catalog_check(catalog_url: &str) -> Check {
+    if let Err(e) = riso_core::catalog::check_index_url(catalog_url) {
+        return Check {
+            section: "environment".to_owned(),
+            name: "catalog".to_owned(),
+            required: false,
+            ok: false,
+            detail: catalog_url.to_owned(),
+            hint: e.to_string(),
+        };
+    }
     let ok = std::process::Command::new("curl")
         .args([
             riso_core::catalog::CURL_NO_CURLRC,

@@ -43,7 +43,7 @@ install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_datadir}/doc/%{name}/READM
 - theme install validates a clone before it appears; theme update validates a new revision before checking it out, keeps local edits and untracked files, and keeps a pinned theme the catalog cannot vouch for
 - the pickers offer only catalog entries install accepts, and hand the pick over as a catalog name
 - a catalog preview is downloaded into the file riso created, and a link put in its place is never shown
-- curl runs without the user's curlrc, so an option there can no longer send the catalog index or a preview elsewhere
+- curl runs without the user's curlrc, so an option there can no longer send the catalog index or a preview elsewhere, and a catalog address starting with @ is refused before curl reads it as a list of URLs
 - a theme whose palette is alacritty.toml alone installs with --trust and hands the shell a colors.toml
 - theme set finishes the background command, hooks and plugins when the desktop cannot be told, and -o json prints one document
 - backgrounds mode is applied: background-command gets it as $2, Noctalia takes it, and a new mode redraws the wallpaper

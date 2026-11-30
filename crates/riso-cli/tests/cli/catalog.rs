@@ -115,6 +115,46 @@ fn config_check_hands_curl_a_dashed_catalog_as_an_address() {
 }
 
 #[test]
+fn a_catalog_curl_would_read_as_a_url_list_is_refused() {
+    let sb = Sandbox::new();
+    sb.real_bin("curl");
+    let served = sb.write("served/1.png", "png");
+    let list = sb.write("list.txt", &format!("file://{}\n", served.display()));
+    let catalog = format!("@{}", list.display());
+    let cwd = sb.home().join("cwd");
+    std::fs::create_dir_all(&cwd).expect("mkdir");
+
+    let check = sb.riso_in(
+        &cwd,
+        &[
+            "config",
+            "check",
+            "catalog",
+            "--catalog",
+            &catalog,
+            "-o",
+            "json",
+        ],
+    );
+    let data = sb.riso_in(&cwd, &["carousel-data", "catalog", "--catalog", &catalog]);
+    let install = sb.riso_in(&cwd, &["theme", "install", "nord", "--catalog", &catalog]);
+
+    let report: serde_json::Value = serde_json::from_str(&out(&check)).expect("json");
+    assert_eq!(report[0]["ok"], false, "{report}");
+    assert!(out(&data).trim().is_empty(), "stdout: {}", out(&data));
+    assert!(
+        err(&install).contains("starts with '@'"),
+        "stderr: {}",
+        err(&install)
+    );
+    let left: Vec<_> = std::fs::read_dir(&cwd).expect("read_dir").collect();
+    assert!(
+        left.is_empty(),
+        "written to the working directory: {left:?}"
+    );
+}
+
+#[test]
 fn a_preview_lands_only_in_the_preview_cache() {
     let sb = Sandbox::new();
     sb.real_bin("curl");
