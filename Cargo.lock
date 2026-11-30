@@ -2046,6 +2046,7 @@ dependencies = [
 name = "riso-core"
 version = "0.8.1"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

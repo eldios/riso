@@ -97,6 +97,23 @@ impl Store {
         self.persist()
     }
 
+    /// Drop the record of `target` and its copy, for a capture whose write
+    /// never happened: a record of "nothing was there" would let a restore
+    /// remove whatever the user puts there later.
+    pub fn forget(&mut self, target: &Path) -> Result<(), IoError> {
+        let Some(entry) = self.registry.entries.remove(target) else {
+            return Ok(());
+        };
+        if let Err(error) = self.persist() {
+            self.registry.entries.insert(target.to_path_buf(), entry);
+            return Err(error);
+        }
+        if let Some(backup) = &entry.backup {
+            let _ = std::fs::remove_file(backup);
+        }
+        Ok(())
+    }
+
     /// Put `target` back the way it was found.
     pub fn restore(&mut self, target: &Path) -> Result<Option<Restored>, IoError> {
         let Some(entry) = self.registry.entries.get(target).cloned() else {
@@ -405,5 +422,23 @@ mod tests {
             store.restore(Path::new("/etc/passwd")).expect("restore"),
             None
         );
+    }
+
+    #[test]
+    fn forget_drops_the_record_and_its_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("kitty.conf");
+        std::fs::write(&target, "mine").expect("seed");
+        let mut store = Store::open(&dir.path().join("state")).expect("open");
+        store.capture(&target).expect("capture");
+        let copies = dir.path().join("state").join(BACKUP_DIR);
+        assert_eq!(std::fs::read_dir(&copies).expect("copies").count(), 1);
+
+        store.forget(&target).expect("forget");
+        assert!(!store.owns(&target));
+        assert_eq!(std::fs::read_dir(&copies).expect("copies").count(), 0);
+        let mut reopened = Store::open(&dir.path().join("state")).expect("reopen");
+        assert_eq!(reopened.restore(&target).expect("restore"), None);
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "mine");
     }
 }

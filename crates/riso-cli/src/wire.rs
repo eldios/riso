@@ -156,32 +156,73 @@ pub fn plan(state_dir: &Path, apps: &[String], declarative: bool) -> Result<Vec<
 }
 
 /// Write one planned change, capturing the file first so restore can
-/// undo it. Only Append, Prepend and Create ever reach this.
+/// undo it. Only Append, Prepend, Create and Link ever reach this.
 pub fn apply(plan: &Plan, store: &mut riso_core::snapshot::Store) -> Result<(), String> {
+    let at = |e: std::io::Error| format!("{}: {e}", plan.config.display());
+    let publish = if plan.action == Action::Link {
+        Publish::Link
+    } else {
+        prepare(plan)?
+    };
+
+    // Captured only once the write is known to make sense, and forgotten if
+    // it fails: a record left by a refused attempt says "nothing was there".
+    let recorded = store.owns(&plan.config);
     store.capture(&plan.config).map_err(|e| e.to_string())?;
-
-    if plan.action == Action::Link {
-        if let Some(parent) = plan.config.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let published = match publish {
+        Publish::Link => {
+            if let Some(parent) = plan.config.parent() {
+                std::fs::create_dir_all(parent).map_err(at)?;
+            }
+            // symlink(2) never replaces what is at the path.
+            std::os::unix::fs::symlink(&plan.target, &plan.config).map_err(at)
         }
-        return std::os::unix::fs::symlink(&plan.target, &plan.config)
-            .map_err(|e| format!("{}: {e}", plan.config.display()));
+        Publish::New(text) => {
+            riso_core::atomic::create_new(&plan.config, &text).map_err(|e| e.to_string())
+        }
+        Publish::Edit(text, read) => {
+            riso_core::atomic::replace_existing(&plan.config, &text, &read)
+                .map_err(|e| e.to_string())
+        }
+    };
+    if published.is_err() && !recorded {
+        store.forget(&plan.config).map_err(|e| e.to_string())?;
     }
+    published
+}
 
-    // The file is looked at again: between the plan and the confirmation
-    // it may have gone or appeared. Only a Create publishes a new file, and
-    // an edit never turns into one.
+enum Publish {
+    Link,
+    /// Contents for a path that must still be absent.
+    New(String),
+    /// Contents replacing the file described by the metadata.
+    Edit(String, std::fs::Metadata),
+}
+
+/// Look at the file again, since it may have gone or appeared between the
+/// plan and the confirmation, and work out what to write. Only a Create
+/// publishes a new file, and an edit never turns into one.
+fn prepare(plan: &Plan) -> Result<Publish, String> {
+    use std::io::Read;
+
+    let at = |e: std::io::Error| format!("{}: {e}", plan.config.display());
     let kind = config_kind(&plan.config);
-    let existing = match (&plan.action, kind) {
-        (Action::Create, ConfigKind::Absent) => String::new(),
+    let (existing, read) = match (&plan.action, kind) {
+        (Action::Create, ConfigKind::Absent) => (String::new(), None),
         (Action::Create, _) => {
             return Err(format!(
                 "{}: appeared since the plan; nothing written",
                 plan.config.display()
             ))
         }
-        (_, ConfigKind::File) => std::fs::read_to_string(&plan.config)
-            .map_err(|e| format!("{}: {e}", plan.config.display()))?,
+        (_, ConfigKind::File) => {
+            // Read through one descriptor, so the metadata is that of the
+            // contents read, not of whatever the path names a moment later.
+            let mut file = std::fs::File::open(&plan.config).map_err(at)?;
+            let mut existing = String::new();
+            file.read_to_string(&mut existing).map_err(at)?;
+            (existing, Some(file.metadata().map_err(at)?))
+        }
         _ => {
             return Err(format!(
                 "{}: no longer a regular file; nothing written",
@@ -198,11 +239,10 @@ pub fn apply(plan: &Plan, store: &mut riso_core::snapshot::Store) -> Result<(), 
         Action::Create => plan.text.clone(),
         _ => return Err(format!("{}: not an applicable action", plan.app)),
     };
-
-    if let Some(parent) = plan.config.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    riso_core::atomic::write_atomic(&plan.config, &written).map_err(|e| e.to_string())
+    Ok(match read {
+        Some(read) => Publish::Edit(written, read),
+        None => Publish::New(written),
+    })
 }
 
 pub fn describe(plan: &Plan) -> String {
@@ -425,6 +465,43 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_edit_leaves_nothing_for_restore_to_remove() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("hypr")).expect("mkdir");
+        let lua = dir.path().join("hypr/hyprland.lua");
+        std::fs::write(&lua, "-- mine\n").expect("write");
+        let plan = with_home(dir.path(), || {
+            plan_one(wiring("hyprland"), Path::new("/s"), false)
+        });
+        std::fs::rename(&lua, dir.path().join("moved.lua")).expect("mv");
+
+        let mut store = riso_core::snapshot::Store::open(&dir.path().join("state")).expect("store");
+        apply(&plan, &mut store).expect_err("file gone");
+        std::fs::rename(dir.path().join("moved.lua"), &lua).expect("mv back");
+
+        assert!(!store.owns(&lua));
+        let mut reopened =
+            riso_core::snapshot::Store::open(&dir.path().join("state")).expect("store");
+        assert_eq!(reopened.restore(&lua).expect("restore"), None);
+        assert_eq!(std::fs::read_to_string(&lua).expect("read"), "-- mine\n");
+    }
+
+    #[test]
+    fn a_refused_attempt_keeps_an_earlier_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plan = with_home(dir.path(), || {
+            plan_one(wiring("kitty"), Path::new("/s"), false)
+        });
+        let mut store = riso_core::snapshot::Store::open(&dir.path().join("state")).expect("store");
+        store.capture(&plan.config).expect("earlier capture");
+        std::fs::create_dir_all(dir.path().join("kitty")).expect("mkdir");
+        std::fs::write(&plan.config, "font_size 11\n").expect("write");
+
+        apply(&plan, &mut store).expect_err("file appeared");
+        assert!(store.owns(&plan.config));
+    }
+
+    #[test]
     fn a_create_whose_file_appeared_overwrites_nothing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let plan = with_home(dir.path(), || {
@@ -441,6 +518,7 @@ mod tests {
             std::fs::read_to_string(&plan.config).expect("read"),
             "font_size 11\n"
         );
+        assert!(!store.owns(&plan.config));
     }
 
     #[test]
