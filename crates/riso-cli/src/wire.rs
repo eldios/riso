@@ -158,8 +158,8 @@ pub fn plan(state_dir: &Path, apps: &[String], declarative: bool) -> Result<Vec<
 /// Write one planned change, capturing the file first so restore can
 /// undo it. Only Append, Prepend, Create and Link ever reach this.
 pub fn apply(plan: &Plan, store: &mut riso_core::snapshot::Store) -> Result<(), String> {
-    let at = |e: std::io::Error| format!("{}: {e}", plan.config.display());
     let publish = if plan.action == Action::Link {
+        ready_parent(&plan.config)?;
         Publish::Link
     } else {
         prepare(plan)?
@@ -170,18 +170,14 @@ pub fn apply(plan: &Plan, store: &mut riso_core::snapshot::Store) -> Result<(), 
     let recorded = store.owns(&plan.config);
     store.capture(&plan.config).map_err(|e| e.to_string())?;
     let published = match publish {
-        Publish::Link => {
-            if let Some(parent) = plan.config.parent() {
-                std::fs::create_dir_all(parent).map_err(at)?;
-            }
-            // symlink(2) never replaces what is at the path.
-            std::os::unix::fs::symlink(&plan.target, &plan.config).map_err(at)
-        }
+        // symlink(2) never replaces what is at the path.
+        Publish::Link => std::os::unix::fs::symlink(&plan.target, &plan.config)
+            .map_err(|e| format!("{}: {e}", plan.config.display())),
         Publish::New(text) => {
             riso_core::atomic::create_new(&plan.config, &text).map_err(|e| e.to_string())
         }
-        Publish::Edit(text, read) => {
-            riso_core::atomic::replace_existing(&plan.config, &text, &read)
+        Publish::Edit { text, read, found } => {
+            riso_core::atomic::replace_existing(&plan.config, &text, &read, found.as_bytes())
                 .map_err(|e| e.to_string())
         }
     };
@@ -191,12 +187,31 @@ pub fn apply(plan: &Plan, store: &mut riso_core::snapshot::Store) -> Result<(), 
     published
 }
 
+/// The directory a new config goes into, created if missing; a file in its
+/// place is named as the problem.
+fn ready_parent(config: &Path) -> Result<(), String> {
+    let Some(parent) = config.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(parent).map_err(|e| {
+        if parent.exists() && !parent.is_dir() {
+            format!("{}: not a directory; nothing written", parent.display())
+        } else {
+            format!("{}: {e}", parent.display())
+        }
+    })
+}
+
 enum Publish {
     Link,
     /// Contents for a path that must still be absent.
     New(String),
-    /// Contents replacing the file described by the metadata.
-    Edit(String, std::fs::Metadata),
+    /// Contents replacing the file that was read as `found`.
+    Edit {
+        text: String,
+        read: std::fs::Metadata,
+        found: String,
+    },
 }
 
 /// Look at the file again, since it may have gone or appeared between the
@@ -240,7 +255,11 @@ fn prepare(plan: &Plan) -> Result<Publish, String> {
         _ => return Err(format!("{}: not an applicable action", plan.app)),
     };
     Ok(match read {
-        Some(read) => Publish::Edit(written, read),
+        Some(read) => Publish::Edit {
+            text: written,
+            read,
+            found: existing,
+        },
         None => Publish::New(written),
     })
 }
@@ -575,6 +594,26 @@ mod tests {
 
         store.restore(&plan.config).expect("restore");
         assert!(std::fs::symlink_metadata(&plan.config).is_err());
+    }
+
+    #[test]
+    fn a_link_whose_directory_became_a_file_leaves_no_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plan = with_home(dir.path(), || {
+            plan_one(wiring("noctalia"), Path::new("/s"), false)
+        });
+        assert_eq!(plan.action, Action::Link);
+        let palettes = plan.config.parent().expect("parent").to_path_buf();
+        std::fs::create_dir_all(palettes.parent().expect("noctalia")).expect("mkdir");
+        std::fs::write(&palettes, "not a directory").expect("write");
+
+        let mut store = riso_core::snapshot::Store::open(&dir.path().join("state")).expect("store");
+        let error = apply(&plan, &mut store).expect_err("parent is a file");
+        assert!(
+            error.starts_with(&format!("{}: not a directory", palettes.display())),
+            "{error}"
+        );
+        assert!(!store.owns(&plan.config));
     }
 
     #[test]

@@ -35,38 +35,58 @@ pub fn create_new(target: &Path, contents: &str) -> Result<(), IoError> {
     linked.map_err(|e| IoError::Write(target.into(), e))
 }
 
-/// Replace the file `read` describes with `contents`. The swap fails when
-/// `target` is gone, and is undone when it is no longer that same file, so an
-/// edit never recreates a removed file or drops one saved in the meantime.
+/// Replace the file that was read, as `read` and `found` describe it, with
+/// `contents`. The swap fails when `target` is gone, and is undone when what
+/// it took out is not that file with those bytes, so an edit never recreates
+/// a removed file or drops one saved in the meantime, in place or not.
 pub fn replace_existing(
     target: &Path,
     contents: &str,
     read: &std::fs::Metadata,
+    found: &[u8],
 ) -> Result<(), IoError> {
-    use std::os::unix::fs::MetadataExt;
-
     let temporary = temporary_beside(target, contents.as_bytes())?;
     let fail = |error: std::io::Error| {
         let _ = std::fs::remove_file(&temporary);
         Err(IoError::Write(target.into(), error))
     };
+    let ours = match std::fs::symlink_metadata(&temporary) {
+        Ok(meta) => meta,
+        Err(error) => return fail(error),
+    };
     if let Err(error) = exchange(&temporary, target) {
         return fail(error);
     }
     // The temporary name now holds what was at `target`.
-    let swapped = std::fs::symlink_metadata(&temporary);
-    let same = matches!(&swapped, Ok(m) if m.dev() == read.dev() && m.ino() == read.ino());
-    if !same {
-        if let Err(error) = exchange(&temporary, target) {
-            // What was found at `target` is left at the temporary name.
-            return Err(IoError::Write(temporary, error));
-        }
+    if is_file_with(&temporary, read, found) {
+        let _ = std::fs::remove_file(&temporary);
+        return Ok(());
+    }
+    if exchange(&temporary, target).is_ok() && is_file_with(&temporary, &ours, contents.as_bytes())
+    {
         return fail(std::io::Error::other(
             "changed since it was read; nothing written",
         ));
     }
-    let _ = std::fs::remove_file(&temporary);
-    Ok(())
+    // Which version sits where can no longer be confirmed: keep both.
+    Err(IoError::Write(
+        target.into(),
+        std::io::Error::other(format!(
+            "changed while being written; the other version is kept at {}",
+            temporary.display()
+        )),
+    ))
+}
+
+/// Whether `path` is the very file `meta` describes, holding exactly `bytes`.
+fn is_file_with(path: &Path, meta: &std::fs::Metadata, bytes: &[u8]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let same = matches!(
+        std::fs::symlink_metadata(path),
+        Ok(m) if m.dev() == meta.dev() && m.ino() == meta.ino()
+    );
+    same && std::fs::read(path).is_ok_and(|now| now == bytes)
 }
 
 /// Atomically swap two paths; fails when either is missing.
@@ -264,7 +284,7 @@ mod tests {
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("chmod");
         let read = std::fs::metadata(&target).expect("stat");
 
-        replace_existing(&target, "new", &read).expect("replace");
+        replace_existing(&target, "new", &read, b"old").expect("replace");
         assert_eq!(std::fs::read_to_string(&target).expect("read"), "new");
         let mode = std::fs::metadata(&target)
             .expect("stat")
@@ -282,7 +302,7 @@ mod tests {
         let read = std::fs::metadata(&target).expect("stat");
         std::fs::remove_file(&target).expect("rm");
 
-        replace_existing(&target, "new", &read).expect_err("gone");
+        replace_existing(&target, "new", &read, b"old").expect_err("gone");
         let left: Vec<_> = std::fs::read_dir(dir.path()).expect("readdir").collect();
         assert!(left.is_empty(), "nothing may appear");
     }
@@ -296,11 +316,37 @@ mod tests {
         // An editor saving by rename puts a new file at the path.
         write_atomic(&target, "saved meanwhile").expect("save");
 
-        let error = replace_existing(&target, "new", &read).expect_err("changed");
+        let error = replace_existing(&target, "new", &read, b"old").expect_err("changed");
         assert!(error.to_string().contains("changed since"), "{error}");
         assert_eq!(
             std::fs::read_to_string(&target).expect("read"),
             "saved meanwhile"
+        );
+        only_the_target_is_left(dir.path());
+    }
+
+    #[test]
+    fn replace_existing_keeps_a_save_made_in_place_after_the_read() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("hyprland.lua");
+        std::fs::write(&target, "-- v1\n").expect("seed");
+        let read = std::fs::metadata(&target).expect("stat");
+        // Same inode, new bytes: an editor writing the file in place.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&target)
+            .expect("open");
+        file.write_all(b"-- v2 user save\n").expect("save");
+        drop(file);
+
+        let error = replace_existing(&target, "-- v1\nriso\n", &read, b"-- v1\n")
+            .expect_err("changed in place");
+        assert!(error.to_string().contains("changed since"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("read"),
+            "-- v2 user save\n"
         );
         only_the_target_is_left(dir.path());
     }
