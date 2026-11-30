@@ -182,7 +182,7 @@ riso theme set --tui
 | `riso uninstall --yes` | put everything back and forget the state |
 
 Every component has a single-letter alias (`riso t s` is `riso theme
-set`, `backgrounds` also answers to `b`) and every command takes
+set`, `backgrounds` also answers to `b` and `bg`) and every command takes
 `-o human|json|yaml`, so scripts read structure instead of parsing
 prose. `riso(1)` has the options; the handful worth keeping live in
 `~/.config/riso/config.toml`, managed by `riso config`.

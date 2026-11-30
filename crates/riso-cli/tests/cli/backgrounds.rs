@@ -118,6 +118,15 @@ fn a_mode_omarchy_cannot_draw_is_named_on_omarchy() {
 }
 
 #[test]
+fn bg_is_an_alias_of_backgrounds() {
+    let sb = Sandbox::new();
+    theme_with_backgrounds(&sb);
+    let run = sb.riso(&["bg", "get"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(out(&run).contains("1-first.png"), "stdout: {}", out(&run));
+}
+
+#[test]
 fn next_reaches_a_video_only_on_a_desktop_that_plays_it() {
     let sb = Sandbox::new();
     let dir = sb.theme("tokyo-night").join("backgrounds");

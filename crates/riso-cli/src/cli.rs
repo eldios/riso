@@ -40,7 +40,7 @@ pub(crate) enum Command {
         action: ThemeAction,
     },
     /// Change the wallpaper: the link, and the desktop that draws it
-    #[command(name = "backgrounds", visible_alias = "b")]
+    #[command(name = "backgrounds", visible_aliases = ["b", "bg"])]
     Backgrounds {
         #[command(subcommand)]
         action: BgAction,
