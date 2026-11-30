@@ -22,8 +22,18 @@ pub fn normalize_name(raw: &str) -> String {
     out
 }
 
+/// Whether `name` can denote a theme directory: one path component, not
+/// hidden. Hidden directories are where install and update keep a theme
+/// that has not passed the safety check yet.
+fn is_theme_dir_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains('/')
+}
+
 /// Every directory that carries this theme, weakest first.
 pub(crate) fn locate(name: &str, theme_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    if !is_theme_dir_name(name) {
+        return Vec::new();
+    }
     theme_dirs
         .iter()
         .map(|dir| dir.join(name))
@@ -58,7 +68,7 @@ pub(crate) fn resolve_name(folded: &str, theme_dirs: &[PathBuf]) -> Option<Strin
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if loose(&name) == wanted {
+            if is_theme_dir_name(&name) && loose(&name) == wanted {
                 match &found {
                     Some(existing) if *existing != name => return None,
                     _ => found = Some(name),
@@ -95,6 +105,19 @@ mod tests {
         std::fs::create_dir(dir.path().join("tokyonight")).expect("mkdir");
         let dirs = vec![dir.path().to_path_buf()];
         assert_eq!(resolve_name("tokyo.night", &dirs), None);
+    }
+
+    #[test]
+    fn a_hidden_or_nested_directory_is_never_a_theme() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for staged in [".nord.riso-install-7", "staging/nord"] {
+            std::fs::create_dir_all(dir.path().join(staged)).expect("mkdir");
+        }
+        let dirs = vec![dir.path().to_path_buf()];
+        for name in [".nord.riso-install-7", "staging/nord", "./staging", ".."] {
+            assert!(locate(name, &dirs).is_empty(), "{name}");
+        }
+        assert_eq!(resolve_name("nordrisoinstall7", &dirs), None);
     }
 
     #[test]
