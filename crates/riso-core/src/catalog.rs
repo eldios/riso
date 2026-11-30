@@ -36,6 +36,8 @@ pub enum CatalogError {
     NotATheme(PathBuf, &'static [&'static str]),
     #[error("'{0}' has local changes; commit or discard them to update")]
     LocalChanges(PathBuf),
+    #[error("'{0}' is not tracked by the theme's repository and the update would overwrite it; move it away to update")]
+    Untracked(PathBuf),
     #[error("'{0}' was installed by a package manager and is read-only to riso")]
     ReadOnly(PathBuf),
     #[error(transparent)]
@@ -364,64 +366,182 @@ pub fn install_from_git(
 /// What updating one theme came to.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Updated {
-    /// Moved from one revision to another.
-    Moved { from: String, to: String },
+    /// A new revision, checked out where no theme lookup reaches it and
+    /// waiting for the caller's safety check.
+    Staged(Candidate),
     /// Already at the target revision.
     Current,
     /// Not a git clone, so there is nothing to pull from.
     NotAClone,
 }
 
-/// Bring one installed theme to `rev`, or to its origin's tip without one.
+/// A theme's next revision, staged in a hidden worktree beside it.
+///
+/// The installed theme does not move until `publish`: whatever `theme set`
+/// reads meanwhile is the revision that was already trusted.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub from: String,
+    pub to: String,
+    /// The new revision's files, for the caller to judge.
+    pub staged: PathBuf,
+    theme_dir: PathBuf,
+    /// A pinned theme sits detached on its commit; an unpinned one keeps
+    /// its branch and moves it.
+    pinned: bool,
+}
+
+/// Run git inside `dir`.
+fn git_in<'a>(
+    exec: &'a dyn Executor,
+    dir: &Path,
+) -> impl Fn(&[&str]) -> Result<String, ReloadError> + 'a {
+    let dir = dir.to_string_lossy().into_owned();
+    move |args: &[&str]| {
+        let mut full = vec!["-C".to_owned(), dir.clone()];
+        full.extend(args.iter().map(|a| (*a).to_owned()));
+        exec.capture("git", &full)
+    }
+}
+
+/// Refuse a clone whose tracked files were edited by hand: moving the
+/// clone would overwrite the edit or carry it along.
+fn ensure_unedited(
+    git: &dyn Fn(&[&str]) -> Result<String, ReloadError>,
+    theme_dir: &Path,
+) -> Result<(), CatalogError> {
+    if git(&["status", "--porcelain", "--untracked-files=no"])?
+        .trim()
+        .is_empty()
+    {
+        Ok(())
+    } else {
+        Err(CatalogError::LocalChanges(theme_dir.to_path_buf()))
+    }
+}
+
+/// Fetch `rev`, or the origin's tip without one, and stage it for the
+/// caller's check.
 ///
 /// The clone keeps its history, so the theme's own repository is the source
 /// of truth for where updates come from; the catalog only contributes the
-/// revision to pin when the theme came from it. The caller validates what
-/// arrived and calls back with `rollback` if it must not be kept.
+/// revision to pin when the theme came from it.
 pub fn update_from_git(
     exec: &dyn Executor,
     theme_dir: &Path,
     rev: Option<&str>,
 ) -> Result<Updated, CatalogError> {
-    let dir = theme_dir.to_string_lossy().into_owned();
-    let git = |args: &[&str]| {
-        let mut full = vec!["-C".to_owned(), dir.clone()];
-        full.extend(args.iter().map(|a| (*a).to_owned()));
-        exec.capture("git", &full)
-    };
-
     if !theme_dir.join(".git").exists() {
         return Ok(Updated::NotAClone);
     }
-    // Both paths below move tracked files: an edit made by hand would be
-    // overwritten or carried along, so it stops the update instead.
-    if !git(&["status", "--porcelain", "--untracked-files=no"])?
-        .trim()
-        .is_empty()
-    {
-        return Err(CatalogError::LocalChanges(theme_dir.to_path_buf()));
-    }
+    let git = git_in(exec, theme_dir);
+    ensure_unedited(&git, theme_dir)?;
     let from = git(&["rev-parse", "HEAD"])?.trim().to_owned();
 
-    match rev {
+    let to = match rev {
         Some(rev) => {
             // A pinned revision may be beyond a shallow clone's horizon.
             git(&["fetch", "--quiet", "--unshallow", "origin"])
                 .or_else(|_| git(&["fetch", "--quiet", "origin"]))?;
-            let commit = commit_of(&git, rev)?;
-            git(&["checkout", "--quiet", &commit])?;
+            commit_of(&git, rev)?
         }
         None => {
             git(&["fetch", "--quiet", "--depth=1", "origin", "HEAD"])?;
-            git(&["reset", "--quiet", "--hard", "FETCH_HEAD"])?;
+            commit_of(&git, "FETCH_HEAD")?
         }
-    }
-
-    let to = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+    };
     if from == to {
         return Ok(Updated::Current);
     }
-    Ok(Updated::Moved { from, to })
+
+    let name = theme_dir.file_name().unwrap_or_default().to_string_lossy();
+    let staged = theme_dir.with_file_name(format!(".{name}.riso-update-{}", std::process::id()));
+    let staged_arg = staged.to_string_lossy();
+    // A worktree a crashed run left behind would keep its path taken.
+    git(&["worktree", "prune"])?;
+    git(&["worktree", "add", "--quiet", "--detach", &staged_arg, &to])?;
+    Ok(Updated::Staged(Candidate {
+        from,
+        to,
+        staged,
+        theme_dir: theme_dir.to_path_buf(),
+        pinned: rev.is_some(),
+    }))
+}
+
+impl Candidate {
+    /// Move the installed theme to the staged revision, once it passed.
+    ///
+    /// A file git does not track that sits where the new revision puts one
+    /// stops the update: checking out over it would destroy it, and no
+    /// rollback could bring it back.
+    pub fn publish(self, exec: &dyn Executor) -> Result<(), CatalogError> {
+        let result = self.move_theme(exec);
+        self.discard(exec);
+        result
+    }
+
+    /// Drop the staged revision, leaving the installed theme as it was.
+    pub fn discard(self, exec: &dyn Executor) {
+        let git = git_in(exec, &self.theme_dir);
+        let staged = self.staged.to_string_lossy();
+        if git(&["worktree", "remove", "--force", &staged]).is_err() {
+            let _ = std::fs::remove_dir_all(&self.staged);
+            let _ = git(&["worktree", "prune"]);
+        }
+    }
+
+    fn move_theme(&self, exec: &dyn Executor) -> Result<(), CatalogError> {
+        let git = git_in(exec, &self.theme_dir);
+        ensure_unedited(&git, &self.theme_dir)?;
+        let tracked = git(&["ls-files", "-z"])?;
+        let incoming = git(&["ls-tree", "-r", "-z", "--name-only", &self.to])?;
+        if let Some(path) = in_the_way(&self.theme_dir, &tracked, &incoming) {
+            return Err(CatalogError::Untracked(path));
+        }
+        if self.pinned {
+            git(&["checkout", "--quiet", &self.to])?;
+        } else {
+            git(&["reset", "--quiet", "--hard", &self.to])?;
+        }
+        Ok(())
+    }
+}
+
+/// The first file on disk that git does not track and that the incoming
+/// revision would overwrite: at one of its paths, or at a parent directory
+/// of one. Ignored files count, since git would overwrite them too.
+fn in_the_way(theme_dir: &Path, tracked: &str, incoming: &str) -> Option<PathBuf> {
+    let tracked: std::collections::HashSet<&str> =
+        tracked.split('\0').filter(|p| !p.is_empty()).collect();
+    let holds_tracked = |dir: &str| tracked.iter().any(|p| p.starts_with(&format!("{dir}/")));
+
+    for path in incoming.split('\0').filter(|p| !p.is_empty()) {
+        let mut prefix = String::new();
+        for (i, part) in path.split('/').enumerate() {
+            if i > 0 {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if tracked.contains(prefix.as_str()) {
+                continue;
+            }
+            let on_disk = theme_dir.join(&prefix);
+            let Ok(meta) = std::fs::symlink_metadata(&on_disk) else {
+                break;
+            };
+            let is_leaf = prefix.len() == path.len();
+            let occupied = if meta.is_dir() {
+                is_leaf && !holds_tracked(&prefix)
+            } else {
+                true
+            };
+            if occupied {
+                return Some(on_disk);
+            }
+        }
+    }
+    None
 }
 
 /// The commit `rev` names, resolved before anything is checked out.
@@ -453,32 +573,7 @@ fn commit_of(
 /// Whether a clone sits on a commit rather than a branch, which is how a
 /// pinned install leaves it.
 pub fn is_detached(exec: &dyn Executor, theme_dir: &Path) -> bool {
-    exec.capture(
-        "git",
-        &[
-            "-C".to_owned(),
-            theme_dir.to_string_lossy().into_owned(),
-            "symbolic-ref".to_owned(),
-            "--quiet".to_owned(),
-            "HEAD".to_owned(),
-        ],
-    )
-    .is_err()
-}
-
-/// Put a theme back to the revision it was on before an update.
-pub fn rollback(exec: &dyn Executor, theme_dir: &Path, rev: &str) -> Result<(), CatalogError> {
-    exec.capture(
-        "git",
-        &[
-            "-C".to_owned(),
-            theme_dir.to_string_lossy().into_owned(),
-            "checkout".to_owned(),
-            "--quiet".to_owned(),
-            rev.to_owned(),
-        ],
-    )?;
-    Ok(())
+    git_in(exec, theme_dir)(&["symbolic-ref", "--quiet", "HEAD"]).is_err()
 }
 
 /// Remove an installed theme, refusing anything riso does not own.
@@ -551,54 +646,157 @@ mod tests {
         std::fs::write(path.join(PALETTE_FILE), "background = \"#000000\"\n").expect("write");
     }
 
-    #[test]
-    fn updates_a_clone_and_rolls_it_back() {
-        use crate::reload::ProcessExecutor;
-        let exec = ProcessExecutor;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let origin = dir.path().join("origin");
-        std::fs::create_dir_all(&origin).expect("mkdir");
+    /// An origin with one commit, cloned as `theme`, then a second commit
+    /// changing the palette: what an update has to bring in.
+    fn clone_behind(dir: &Path) -> (PathBuf, PathBuf) {
+        let origin = dir.join("origin");
+        theme_at(dir, "origin");
         git(&origin, &["init", "--quiet"]);
-        std::fs::write(origin.join("colors.toml"), "background = \"#000\"\n").expect("write");
         git(&origin, &["add", "-A"]);
         git(
             &origin,
             &["commit", "--quiet", "--no-gpg-sign", "-m", "one"],
         );
-        let clone = dir.path().join("theme");
         git(
-            dir.path(),
+            dir,
             &["clone", "--quiet", origin.to_str().unwrap(), "theme"],
         );
-        std::fs::write(origin.join("colors.toml"), "background = \"#fff\"\n").expect("write");
+        std::fs::write(origin.join(PALETTE_FILE), "background = \"#ffffff\"\n").expect("write");
         git(&origin, &["add", "-A"]);
         git(
             &origin,
             &["commit", "--quiet", "--no-gpg-sign", "-m", "two"],
         );
+        (origin, dir.join("theme"))
+    }
 
-        let updated = update_from_git(&exec, &clone, None).expect("update");
-        let Updated::Moved { from, to } = updated else {
-            panic!("expected a move, got {updated:?}");
-        };
-        assert_ne!(from, to);
+    fn head(clone: &Path) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-C", clone.to_str().unwrap(), "rev-parse", "HEAD"])
+            .output()
+            .expect("git");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn staged(updated: Updated) -> Candidate {
+        match updated {
+            Updated::Staged(candidate) => candidate,
+            other => panic!("expected a staged revision, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_update_stays_out_of_the_theme_until_it_is_published() {
+        use crate::reload::ProcessExecutor;
+        let exec = ProcessExecutor;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_, clone) = clone_behind(dir.path());
+        let before = std::fs::read_to_string(clone.join(PALETTE_FILE)).expect("read");
+
+        let candidate = staged(update_from_git(&exec, &clone, None).expect("update"));
+
+        assert_eq!(head(&clone), candidate.from);
+        assert_eq!(
+            std::fs::read_to_string(clone.join(PALETTE_FILE)).expect("read"),
+            before
+        );
+        let staged_name = candidate.staged.file_name().unwrap().to_string_lossy();
+        assert!(staged_name.starts_with('.'), "{staged_name}");
+        assert_eq!(candidate.staged.parent(), clone.parent());
+        assert!(installed(&[dir.path().to_path_buf()], None)
+            .iter()
+            .all(|theme| theme.path != candidate.staged));
+
+        let (to, staged_dir) = (candidate.to.clone(), candidate.staged.clone());
+        candidate.publish(&exec).expect("publish");
+
+        assert_eq!(head(&clone), to);
+        assert!(!staged_dir.exists());
         assert_eq!(
             update_from_git(&exec, &clone, None).expect("again"),
             Updated::Current
         );
-
-        rollback(&exec, &clone, &from).expect("rollback");
-        let head = std::process::Command::new("git")
-            .args(["-C", clone.to_str().unwrap(), "rev-parse", "HEAD"])
-            .output()
-            .expect("git");
-        assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), from);
-
         let plain = dir.path().join("no-git-theme");
         std::fs::create_dir_all(&plain).expect("mkdir");
         assert_eq!(
             update_from_git(&exec, &plain, None).expect("plain"),
             Updated::NotAClone
+        );
+    }
+
+    #[test]
+    fn a_discarded_update_leaves_the_theme_as_it_was() {
+        use crate::reload::ProcessExecutor;
+        let exec = ProcessExecutor;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_, clone) = clone_behind(dir.path());
+
+        let candidate = staged(update_from_git(&exec, &clone, None).expect("update"));
+        let (from, staged_dir) = (candidate.from.clone(), candidate.staged.clone());
+        candidate.discard(&exec);
+
+        assert_eq!(head(&clone), from);
+        assert!(!staged_dir.exists());
+        let worktrees = std::process::Command::new("git")
+            .args(["-C", clone.to_str().unwrap(), "worktree", "list"])
+            .output()
+            .expect("git");
+        assert_eq!(
+            String::from_utf8_lossy(&worktrees.stdout).lines().count(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_update_never_overwrites_a_file_git_does_not_track() {
+        use crate::reload::ProcessExecutor;
+        let exec = ProcessExecutor;
+        for ignored in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (origin, clone) = clone_behind(dir.path());
+            std::fs::create_dir_all(origin.join("backgrounds")).expect("mkdir");
+            std::fs::write(origin.join("backgrounds/1.png"), "theirs").expect("write");
+            git(&origin, &["add", "-A"]);
+            git(
+                &origin,
+                &["commit", "--quiet", "--no-gpg-sign", "-m", "three"],
+            );
+            std::fs::create_dir_all(clone.join("backgrounds")).expect("mkdir");
+            std::fs::write(clone.join("backgrounds/1.png"), "mine").expect("write");
+            if ignored {
+                std::fs::write(clone.join(".git/info/exclude"), "backgrounds/\n").expect("write");
+            }
+
+            let candidate = staged(update_from_git(&exec, &clone, None).expect("update"));
+            let from = candidate.from.clone();
+            let result = candidate.publish(&exec);
+
+            assert!(
+                matches!(&result, Err(CatalogError::Untracked(path)) if path.ends_with("backgrounds/1.png")),
+                "ignored={ignored}: {result:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(clone.join("backgrounds/1.png")).expect("read"),
+                "mine"
+            );
+            assert_eq!(head(&clone), from);
+        }
+    }
+
+    #[test]
+    fn a_file_where_the_update_needs_a_directory_is_in_the_way() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("backgrounds"), "a file").expect("write");
+        std::fs::create_dir_all(dir.path().join("kept")).expect("mkdir");
+        let incoming = "colors.toml\0backgrounds/1.png\0kept/a.png\0";
+
+        assert_eq!(
+            in_the_way(dir.path(), "colors.toml\0", incoming),
+            Some(dir.path().join("backgrounds"))
+        );
+        assert_eq!(
+            in_the_way(dir.path(), "colors.toml\0backgrounds\0", incoming),
+            None
         );
     }
 
@@ -894,20 +1092,25 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".git")).expect("mkdir");
         let recorder = RecordingExecutor::default();
         let from = "fedcba9876543210fedcba9876543210fedcba98";
-        recorder.will_output(&["", from, "", &format!("{SHA}\n"), "", SHA]);
+        recorder.will_output(&["", from, "", &format!("{SHA}\n")]);
 
-        let updated = update_from_git(&recorder, dir.path(), Some("v2")).expect("update");
-
+        let candidate = staged(update_from_git(&recorder, dir.path(), Some("v2")).expect("update"));
         assert_eq!(
-            updated,
-            Updated::Moved {
-                from: from.to_owned(),
-                to: SHA.to_owned()
-            }
+            (candidate.from.as_str(), candidate.to.as_str()),
+            (from, SHA)
         );
+        candidate.publish(&recorder).expect("publish");
+
         let calls = recorder.calls();
         assert!(calls[3].ends_with("rev-parse --verify --quiet --end-of-options v2^{commit}"));
-        assert!(calls[4].ends_with(&format!("checkout --quiet {SHA}")));
+        assert!(calls[5].contains("worktree add --quiet --detach "));
+        assert!(calls[5].ends_with(SHA), "got {}", calls[5]);
+        assert!(!calls[..6].iter().any(|c| c.contains("checkout")));
+        assert!(
+            calls[9].ends_with(&format!("checkout --quiet {SHA}")),
+            "got {}",
+            calls[9]
+        );
     }
 
     #[test]

@@ -493,8 +493,8 @@ fn update_targets(name: Option<&str>, into: &Path) -> Result<Vec<PathBuf>, Strin
 }
 
 /// Fetch one theme and, when it moved, hold it to the same gate an
-/// install passes: an update that turns a theme into a program goes back
-/// to the revision that was trusted.
+/// install passes: an update that turns a theme into a program is never
+/// checked out.
 fn update_one(
     path: &Path,
     theme: &str,
@@ -526,40 +526,56 @@ fn update_one(
             voice.say("already up to date");
             recheck(path, theme, "up to date", voice, tally)?
         }
-        catalog::Updated::Moved { from, to } => {
-            voice.progress(&format!("validating {}... ", short(&to)));
-            // A theme the gate could not read is not one it passed.
-            let fatal = match fatal_findings(path, theme, voice.quiet) {
-                Ok(fatal) => fatal,
-                Err(error) => {
-                    catalog::rollback(&ProcessExecutor, path, &from).map_err(|e| e.to_string())?;
-                    return Err(error);
-                }
-            };
-            if fatal > 0 && !trust {
-                tally.failed += 1;
-                catalog::rollback(&ProcessExecutor, path, &from).map_err(|e| e.to_string())?;
-                voice.problem(
-                    theme,
-                    &format!(
-                        "refused ({fatal} finding(s)), kept {}; --trust accepts it",
-                        short(&from)
-                    ),
-                    &format!(
-                        "update refused ({fatal} finding(s)), kept {}; --trust accepts it",
-                        short(&from)
-                    ),
-                );
-                serde_json::json!({ "theme": theme, "result": "refused" })
-            } else {
-                tally.updated += 1;
-                voice.say(&format!("updated {} -> {}", short(&from), short(&to)));
-                serde_json::json!({ "theme": theme, "result": "updated", "from": from, "to": to })
-            }
-        }
+        catalog::Updated::Staged(candidate) => judge(candidate, theme, trust, voice, tally)?,
     };
     tally.report.push(result);
     Ok(())
+}
+
+/// Hold a staged revision to the gate an install passes, and move the
+/// theme to it only once it passed: until then `theme set` keeps reading
+/// the revision that was trusted.
+fn judge(
+    candidate: catalog::Candidate,
+    theme: &str,
+    trust: bool,
+    voice: &Voice,
+    tally: &mut Tally,
+) -> Result<serde_json::Value, String> {
+    let (from, to) = (candidate.from.clone(), candidate.to.clone());
+    voice.progress(&format!("validating {}... ", short(&to)));
+    // A theme the gate could not read is not one it passed.
+    let fatal = match fatal_findings(&candidate.staged, theme, voice.quiet) {
+        Ok(fatal) => fatal,
+        Err(error) => {
+            candidate.discard(&ProcessExecutor);
+            return Err(error);
+        }
+    };
+    if fatal > 0 && !trust {
+        candidate.discard(&ProcessExecutor);
+        tally.failed += 1;
+        voice.problem(
+            theme,
+            &format!(
+                "refused ({fatal} finding(s)), kept {}; --trust accepts it",
+                short(&from)
+            ),
+            &format!(
+                "update refused ({fatal} finding(s)), kept {}; --trust accepts it",
+                short(&from)
+            ),
+        );
+        return Ok(serde_json::json!({ "theme": theme, "result": "refused" }));
+    }
+    if let Err(error) = candidate.publish(&ProcessExecutor) {
+        tally.failed += 1;
+        voice.problem(theme, &format!("failed: {error}"), &error.to_string());
+        return Ok(serde_json::json!({ "theme": theme, "result": "failed" }));
+    }
+    tally.updated += 1;
+    voice.say(&format!("updated {} -> {}", short(&from), short(&to)));
+    Ok(serde_json::json!({ "theme": theme, "result": "updated", "from": from, "to": to }))
 }
 
 /// Hold a theme that did not move to today's gate, and report what only
@@ -633,22 +649,26 @@ fn update(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         voice.progress(&format!("[{}/{total}] {theme}: fetching... ", i + 1));
-        // A pinned install sits on a commit; without the catalog there is
-        // no telling whether that pin still holds, and the origin's tip is
-        // not an answer.
-        if index.is_none()
+        // A pinned install sits on a commit; without a catalog entry there
+        // is no telling whether that pin still holds, and the origin's tip
+        // is not an answer.
+        let entry = index.as_ref().and_then(|i| i.find(&theme));
+        if entry.is_none()
             && path.join(".git").exists()
             && catalog::is_detached(&ProcessExecutor, path)
         {
             tally.failed += 1;
-            let why = "pinned by the catalog, which could not be reached; kept as is";
+            let why = if index.is_none() {
+                "pinned by the catalog, which could not be reached; kept as is"
+            } else {
+                "pinned, and the catalog has no entry by this name; kept as is"
+            };
             voice.problem(theme.as_str(), why, why);
             tally
                 .report
                 .push(serde_json::json!({ "theme": theme, "result": "failed" }));
             continue;
         }
-        let entry = index.as_ref().and_then(|i| i.find(&theme));
         match entry.map(catalog::Entry::pin).transpose() {
             Ok(rev) => update_one(path, &theme, rev.flatten(), trust, &voice, &mut tally)?,
             Err(error) => {
