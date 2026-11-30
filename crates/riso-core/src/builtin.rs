@@ -186,14 +186,13 @@ mod tests {
     }
 
     #[test]
-    fn the_json_ones_render_to_valid_looking_json() {
+    fn the_json_ones_render_to_valid_json() {
         let palette = palette();
         for builtin in TEMPLATES.iter().filter(|b| b.name.ends_with(".json")) {
             let rendered = template::render(builtin.source, &palette);
-            let opens = rendered.matches('{').count();
-            let closes = rendered.matches('}').count();
-            assert_eq!(opens, closes, "{} has unbalanced braces", builtin.name);
-            assert!(rendered.trim_start().starts_with('{'));
+            if let Err(error) = serde_json::from_str::<serde_json::Value>(&rendered) {
+                panic!("{} is not valid JSON: {error}\n{rendered}", builtin.name);
+            }
         }
     }
 }

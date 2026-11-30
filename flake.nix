@@ -45,6 +45,9 @@
             gawk
             git
 
+            # the catalog tests run the real curl, as the package build does
+            curl
+
             # task runner
             just
 
