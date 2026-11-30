@@ -40,6 +40,14 @@ install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_datadir}/doc/%{name}/READM
 - theme set renders hyprland.conf with the theme's border colors for hyprlang configs
 - validate no longer warns about file or theme size
 - catalog entries are checked before they reach git, curl or the disk, and validation no longer reads videos into memory
+- restore and uninstall never lose an original: an unreadable registry stops them, and copies no longer collide
+- theme install validates a clone before it appears; theme update keeps local edits, and keeps a pinned theme when the catalog is unreachable
+- a theme whose palette is alacritty.toml alone installs with --trust and hands the shell a colors.toml
+- theme set finishes the background command, hooks and plugins when the desktop cannot be told, and -o json prints one document
+- the pickers refuse options they do not pass on; backgrounds mode is documented as a recorded preference
+- config check and config wire ignore commented-out include lines; dev render re-renders what an earlier run left
+- writes keep a replaced file's permissions and never follow a planted temporary link; the carousel no longer uses the shared temporary directory
+- plugin remove only removes installed plugins; RISO_CATALOG sets the catalog index
 
 * Sat Nov 28 2026 Emanuele Calo <me@lele.rip> - 0.8.0-1
 - Track Omarchy 4.6: accent fallback, packaged backgrounds, new retint steps and the theme-set hook
