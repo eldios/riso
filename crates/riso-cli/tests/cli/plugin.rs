@@ -57,3 +57,18 @@ fn a_plugin_installs_lists_renders_and_removes() {
     let run = sb.riso(&["plugin", "list"]);
     assert!(!out(&run).contains("zed"));
 }
+
+#[test]
+fn remove_touches_only_installed_plugins() {
+    let sb = Sandbox::new();
+    let outside = sb.write("elsewhere/checkout/manifest.toml", "id = \"x\"\n");
+    let checkout = outside.parent().expect("parent").to_path_buf();
+
+    let run = sb.riso(&["plugin", "remove", checkout.to_str().expect("utf8")]);
+
+    assert!(!run.status.success(), "stdout: {}", out(&run));
+    assert!(
+        checkout.is_dir(),
+        "a directory outside the plugins was removed"
+    );
+}

@@ -86,9 +86,9 @@ fn remove(
         None => user_plugin_dir()?,
     };
     // The name may be the directory or the manifest id `list` prints;
-    // both must work.
+    // both must work, and neither may name anything outside `into`.
     let mut path = into.join(&name);
-    if !path.join("manifest.toml").is_file() {
+    if !catalog::is_safe_name(&name) || !path.join("manifest.toml").is_file() {
         let plugins =
             riso_core::plugin::discover(std::slice::from_ref(&into)).map_err(|e| e.to_string())?;
         match plugins.into_iter().find(|p| p.manifest.id == name) {
