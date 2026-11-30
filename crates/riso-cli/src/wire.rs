@@ -79,7 +79,7 @@ fn plan_one(wiring: &'static Wiring, current: &Path, declarative: bool) -> Plan 
 
     let already_linked = wiring.link
         && std::fs::read_link(&config).is_ok_and(|target| target == current.join(wiring.fragment));
-    if declarative && !already_linked && !includes_riso(&config) {
+    if declarative && !already_linked && !includes_riso(&config, wiring) {
         return Plan {
             app: wiring.app.to_owned(),
             config,
@@ -96,7 +96,7 @@ fn plan_one(wiring: &'static Wiring, current: &Path, declarative: bool) -> Plan 
             Ok(target) if target == current.join(wiring.fragment) => Action::AlreadyWired,
             _ => Action::Manual,
         },
-        Ok(_) if includes_riso(&config) => Action::AlreadyWired,
+        Ok(_) if includes_riso(&config, wiring) => Action::AlreadyWired,
         Ok(meta) if meta.file_type().is_symlink() => Action::Managed,
         Ok(_) => {
             let content = std::fs::read_to_string(&config).unwrap_or_default();
@@ -265,6 +265,21 @@ mod tests {
             std::fs::read(&config).expect("read"),
             b"font_size 11\n\xff\xfe\n"
         );
+    }
+
+    #[test]
+    fn a_commented_out_include_is_no_wiring() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("kitty")).expect("mkdir");
+        std::fs::write(
+            dir.path().join("kitty/kitty.conf"),
+            "# include /old/riso/current/theme/kitty.conf\n",
+        )
+        .expect("write");
+        let plan = with_home(dir.path(), || {
+            plan_one(wiring("kitty"), Path::new("/s"), false)
+        });
+        assert_eq!(plan.action, Action::Append);
     }
 
     #[test]

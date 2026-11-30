@@ -221,9 +221,20 @@ fn tool(name: &str, required: bool, purpose: &str, remedy: &str) -> Check {
 
 /// Whether `config` already reads riso's tree, by the one thing every
 /// include spelling shares: the path it points at.
-pub(crate) fn includes_riso(config: &Path) -> bool {
+/// Whether `config` has a line in effect that reads riso's copy of the
+/// wiring's fragment. A commented-out line, an old path left in a note,
+/// reads nothing.
+pub(crate) fn includes_riso(config: &Path, wiring: &Wiring) -> bool {
+    let comment = wiring.comment.0.trim();
     std::fs::read_to_string(config)
-        .map(|text| text.contains("/riso/"))
+        .map(|text| {
+            text.lines().any(|line| {
+                let line = line.trim_start();
+                (comment.is_empty() || !line.starts_with(comment))
+                    && line.contains("/riso/")
+                    && line.contains(wiring.fragment)
+            })
+        })
         .unwrap_or(false)
 }
 
@@ -523,7 +534,7 @@ fn wire(wiring: &'static Wiring, current: &Path) -> Check {
             format!("{} does not exist", config.display()),
             format!("please create it and add:\n    {line}"),
         )
-    } else if includes_riso(&config) {
+    } else if includes_riso(&config, wiring) {
         (true, config.display().to_string(), String::new())
     } else {
         (
