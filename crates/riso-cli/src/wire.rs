@@ -185,9 +185,8 @@ pub fn apply(plan: &Plan, store: &mut riso_core::snapshot::Store) -> Result<(), 
         Publish::New(text) => {
             riso_core::atomic::create_new(&plan.config, &text).map_err(|e| e.to_string())
         }
-        Publish::Edit { text, read, found } => {
-            riso_core::atomic::replace_existing(&plan.config, &text, &read, found.as_bytes())
-                .map_err(|e| e.to_string())
+        Publish::Edit(text) => {
+            riso_core::atomic::write_atomic(&plan.config, &text).map_err(|e| e.to_string())
         }
     };
     if published.is_err() && !recorded {
@@ -215,24 +214,18 @@ enum Publish {
     Link,
     /// Contents for a path that must still be absent.
     New(String),
-    /// Contents replacing the file that was read as `found`.
-    Edit {
-        text: String,
-        read: std::fs::Metadata,
-        found: String,
-    },
+    /// Contents replacing the file as it was planned on.
+    Edit(String),
 }
 
 /// Look at the file again, since it may have gone, appeared or changed
 /// between the plan and the confirmation, and work out what to write. Only a
 /// Create publishes a new file, and an edit applies only to what was planned.
 fn prepare(plan: &Plan) -> Result<Publish, String> {
-    use std::io::Read;
-
     let at = |e: std::io::Error| format!("{}: {e}", plan.config.display());
     let kind = config_kind(&plan.config);
-    let (existing, read) = match (&plan.action, kind) {
-        (Action::Create, ConfigKind::Absent) => (String::new(), None),
+    let existing = match (&plan.action, kind) {
+        (Action::Create, ConfigKind::Absent) => String::new(),
         (Action::Create, _) => {
             return Err(format!(
                 "{}: appeared since the plan; nothing written",
@@ -240,18 +233,14 @@ fn prepare(plan: &Plan) -> Result<Publish, String> {
             ))
         }
         (_, ConfigKind::File) => {
-            // Read through one descriptor, so the metadata is that of the
-            // contents read, not of whatever the path names a moment later.
-            let mut file = std::fs::File::open(&plan.config).map_err(at)?;
-            let mut existing = String::new();
-            file.read_to_string(&mut existing).map_err(at)?;
+            let existing = std::fs::read_to_string(&plan.config).map_err(at)?;
             if existing != plan.seen {
                 return Err(format!(
                     "{}: changed since the plan; nothing written, run config wire again",
                     plan.config.display()
                 ));
             }
-            (existing, Some(file.metadata().map_err(at)?))
+            existing
         }
         _ => {
             return Err(format!(
@@ -269,13 +258,10 @@ fn prepare(plan: &Plan) -> Result<Publish, String> {
         Action::Create => plan.text.clone(),
         _ => return Err(format!("{}: not an applicable action", plan.app)),
     };
-    Ok(match read {
-        Some(read) => Publish::Edit {
-            text: written,
-            read,
-            found: existing,
-        },
-        None => Publish::New(written),
+    Ok(if plan.action == Action::Create {
+        Publish::New(written)
+    } else {
+        Publish::Edit(written)
     })
 }
 
