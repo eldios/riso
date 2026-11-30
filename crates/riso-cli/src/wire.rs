@@ -155,7 +155,13 @@ pub fn apply(plan: &Plan, store: &mut riso_core::snapshot::Store) -> Result<(), 
             .map_err(|e| format!("{}: {e}", plan.config.display()));
     }
 
-    let existing = std::fs::read_to_string(&plan.config).unwrap_or_default();
+    // Only a missing config is empty: one that cannot be read as text would
+    // otherwise be replaced by the include line alone.
+    let existing = match std::fs::read_to_string(&plan.config) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", plan.config.display())),
+    };
     let written = match plan.action {
         Action::Prepend => format!("{}{existing}", plan.text),
         Action::Append if existing.is_empty() || existing.ends_with('\n') => {
@@ -238,6 +244,27 @@ mod tests {
 
     fn wiring(app: &str) -> &'static Wiring {
         WIRINGS.iter().find(|w| w.app == app).expect("known app")
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_as_text_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("kitty.conf");
+        std::fs::write(&config, b"font_size 11\n\xff\xfe\n").expect("write");
+        let plan = Plan {
+            app: "kitty".to_owned(),
+            config: config.clone(),
+            action: Action::Append,
+            text: "include /s/kitty.conf\n".to_owned(),
+            target: PathBuf::new(),
+        };
+        let mut store = riso_core::snapshot::Store::open(&dir.path().join("state")).expect("store");
+
+        assert!(apply(&plan, &mut store).is_err());
+        assert_eq!(
+            std::fs::read(&config).expect("read"),
+            b"font_size 11\n\xff\xfe\n"
+        );
     }
 
     #[test]
