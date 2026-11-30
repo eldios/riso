@@ -191,8 +191,9 @@ impl Desktop {
     ///
     /// Noctalia keeps one mode for every output and reloads when it is set;
     /// its `config-set` takes a TOML value, hence the quotes. No Noctalia
-    /// running is the normal case; a running one refusing the value is an
-    /// error. Omarchy always fills and has no mode to set.
+    /// running is the normal case. Anything but its `ok` reply is an error:
+    /// its client also exits 0 when the instance closes without answering.
+    /// Omarchy always fills and has no mode to set.
     pub fn set_background_mode(
         self,
         exec: &dyn Executor,
@@ -205,7 +206,14 @@ impl Desktop {
             &format!("\"{}\"", noctalia_fill_mode(mode)),
         ]);
         match exec.capture("noctalia", &args) {
-            Ok(_) => Ok(ModeDelivery::Delivered),
+            Ok(reply) if reply.trim() == NOCTALIA_OK => Ok(ModeDelivery::Delivered),
+            Ok(reply) => Err(ReloadError::Failed(
+                "noctalia".to_owned(),
+                format!(
+                    "config-set wallpaper.fill_mode was not confirmed (reply: '{}')",
+                    reply.trim()
+                ),
+            )),
             Err(ReloadError::Spawn(_, e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 Ok(ModeDelivery::NoInstance)
             }
@@ -274,7 +282,6 @@ impl Desktop {
     }
 }
 
-/// Noctalia's name for a mode: `fill` is its `crop`, `tile` its `repeat`.
 /// Whether a scaling mode reached a running Noctalia.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModeDelivery {
@@ -287,6 +294,11 @@ pub enum ModeDelivery {
 /// v5.6.0).
 const NOCTALIA_NOT_RUNNING: &str = "noctalia is not running";
 
+/// Noctalia's reply to a `config-set` it applied (tests/config_set_ipc_test.cpp,
+/// v5.6.0).
+const NOCTALIA_OK: &str = "ok";
+
+/// Noctalia's name for a mode: `fill` is its `crop`, `tile` its `repeat`.
 fn noctalia_fill_mode(mode: Mode) -> &'static str {
     match mode {
         Mode::Fill => "crop",
@@ -451,6 +463,7 @@ mod tests {
         ];
         for (mode, value) in cases {
             let recorder = RecordingExecutor::default();
+            recorder.will_output(&["ok\n"]);
             let delivered = Desktop::Omarchy.set_background_mode(&recorder, mode);
             assert_eq!(delivered.expect("delivered"), ModeDelivery::Delivered);
             assert_eq!(
@@ -459,6 +472,18 @@ mod tests {
                     "noctalia msg config-set wallpaper.fill_mode {value}"
                 )]
             );
+        }
+    }
+
+    #[test]
+    fn a_reply_other_than_ok_is_not_a_delivery() {
+        for reply in ["", "error: closed\n"] {
+            let recorder = RecordingExecutor::default();
+            recorder.will_output(&[reply]);
+            let error = Desktop::Hyprland
+                .set_background_mode(&recorder, Mode::Tile)
+                .expect_err("unconfirmed");
+            assert!(error.to_string().contains("not confirmed"), "{error}");
         }
     }
 

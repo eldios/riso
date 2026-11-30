@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use riso_core::background::{self, Mode};
+use riso_core::background::{self, Mode, ModeError};
 use riso_core::desktop::Desktop;
 use riso_core::reload::ProcessExecutor;
 
@@ -98,12 +98,9 @@ fn set_mode(
         return Ok(());
     };
     let mode = Mode::from_name(&name).ok_or_else(|| format!("unknown mode '{name}'"))?;
-    background::set_mode(&state, mode).map_err(|e| e.to_string())?;
-    if !emit(output, &serde_json::json!({ "mode": mode.name() }))? {
-        println!("mode {}", mode.name());
-    }
     if no_reload {
-        return background::set_mode_pending(&state, true).map_err(|e| e.to_string());
+        background::change_mode(&state, mode, None).map_err(|e| e.to_string())?;
+        return report_mode(mode, output);
     }
     let desktop = Desktop::detect();
     if !desktop.draws_in(mode) {
@@ -113,7 +110,13 @@ fn set_mode(
             mode.name()
         );
     }
-    let delivered = background::deliver_mode(desktop, &ProcessExecutor, &state, mode);
+    // Only a failure to record stops here; one to deliver is reported with
+    // the repaint's below.
+    let delivered = match background::change_mode(&state, mode, Some((desktop, &ProcessExecutor))) {
+        Err(ModeError::Io(e)) => return Err(e.to_string()),
+        other => other,
+    };
+    report_mode(mode, output)?;
     // The wallpaper on show is drawn again, so the new mode is seen now
     // rather than at the next change.
     let painted = match (
@@ -134,6 +137,13 @@ fn set_mode(
         [] => Ok(()),
         errors => Err(errors.join("; ")),
     }
+}
+
+fn report_mode(mode: Mode, output: OutputFormat) -> Result<(), String> {
+    if !emit(output, &serde_json::json!({ "mode": mode.name() }))? {
+        println!("mode {}", mode.name());
+    }
+    Ok(())
 }
 
 fn get(state: Option<PathBuf>, output: OutputFormat) -> Result<(), String> {
@@ -183,8 +193,7 @@ pub(crate) fn set_background(
         failures.extend(shown.err().map(|e| e.to_string()));
         match background::mode(state) {
             Ok(mode) => {
-                let delivered =
-                    background::deliver_pending_mode(desktop, &ProcessExecutor, state, mode);
+                let delivered = background::deliver_pending_mode(desktop, &ProcessExecutor, state);
                 failures.extend(delivered.err().map(|e| e.to_string()));
                 let painted =
                     painter().map(|painter| painter.paint(&ProcessExecutor, &image, mode));

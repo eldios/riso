@@ -197,13 +197,8 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
         // handing over the palette retints the shell, it does not change the
         // image. Best effort, like every other consumer of the theme.
         if let Some(image) = &applied.background {
-            applied.mode_error = background::deliver_pending_mode(
-                request.desktop,
-                exec,
-                &request.state_dir,
-                request.background_mode,
-            )
-            .err();
+            applied.mode_error =
+                background::deliver_pending_mode(request.desktop, exec, &request.state_dir).err();
             let _ = request
                 .desktop
                 .set_background(exec, image, request.shell_config.as_deref());

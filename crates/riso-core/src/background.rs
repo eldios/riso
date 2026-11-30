@@ -118,7 +118,7 @@ pub fn mode(state: &Path) -> Result<Mode, ModeError> {
 }
 
 /// Record `mode` as the one wallpapers are drawn with.
-pub fn set_mode(state: &Path, mode: Mode) -> Result<(), IoError> {
+fn set_mode(state: &Path, mode: Mode) -> Result<(), IoError> {
     crate::atomic::write_atomic(&state.join(MODE_FILE), &format!("{}\n", mode.name()))
 }
 
@@ -127,36 +127,77 @@ pub fn set_mode(state: &Path, mode: Mode) -> Result<(), IoError> {
 /// refused by one.
 const MODE_PENDING_FILE: &str = "current/background.mode.pending";
 
-/// Hand `desktop` the recorded `mode` and keep track of whether it arrived.
-pub fn deliver_mode(
-    desktop: Desktop,
-    exec: &dyn Executor,
+/// Held while the mode is recorded, read for delivery or marked delivered.
+/// Without it a delivery finishing late could mark a newer mode delivered,
+/// or hand the desktop an older one after it.
+const MODE_LOCK_FILE: &str = "current/background.mode.lock";
+
+/// Record `mode` and, when `to` names a desktop, hand it over.
+///
+/// The mode is marked pending before the desktop is told, so an
+/// interrupted or unconfirmed delivery is retried with the next wallpaper.
+pub fn change_mode(
     state: &Path,
     mode: Mode,
+    to: Option<(Desktop, &dyn Executor)>,
 ) -> Result<(), ModeError> {
-    let delivered = desktop.set_background_mode(exec, mode);
-    let arrived = matches!(delivered, Ok(ModeDelivery::Delivered));
-    set_mode_pending(state, !arrived)?;
-    delivered.map(|_| ()).map_err(ModeError::from)
+    let _lock = lock_mode(state)?;
+    set_mode(state, mode)?;
+    set_mode_pending(state, true)?;
+    match to {
+        Some((desktop, exec)) => deliver_locked(desktop, exec, state, mode),
+        None => Ok(()),
+    }
 }
 
-/// Like `deliver_mode`, only when an earlier change has not arrived: the
-/// desktop keeps a mode of its own, so riso hands it one only when the user
-/// asked for a change.
+/// Hand `desktop` the recorded mode when an earlier change has not arrived:
+/// the desktop keeps a mode of its own, so riso hands it one only when the
+/// user asked for a change.
 pub fn deliver_pending_mode(
     desktop: Desktop,
     exec: &dyn Executor,
     state: &Path,
-    mode: Mode,
 ) -> Result<(), ModeError> {
+    let _lock = lock_mode(state)?;
     if !state.join(MODE_PENDING_FILE).exists() {
         return Ok(());
     }
-    deliver_mode(desktop, exec, state, mode)
+    let mode = mode(state)?;
+    deliver_locked(desktop, exec, state, mode)
+}
+
+/// Hand `desktop` the mode, clearing the pending mark only once it is
+/// confirmed. The caller holds the mode lock.
+fn deliver_locked(
+    desktop: Desktop,
+    exec: &dyn Executor,
+    state: &Path,
+    mode: Mode,
+) -> Result<(), ModeError> {
+    if desktop.set_background_mode(exec, mode)? == ModeDelivery::Delivered {
+        set_mode_pending(state, false)?;
+    }
+    Ok(())
+}
+
+/// Take the mode lock for `state`, waiting for any other riso holding it.
+fn lock_mode(state: &Path) -> Result<std::fs::File, IoError> {
+    let path = state.join(MODE_LOCK_FILE);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| IoError::Write(parent.into(), e))?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| IoError::Write(path.clone(), e))?;
+    file.lock().map_err(|e| IoError::Write(path, e))?;
+    Ok(file)
 }
 
 /// Record whether the mode on record still has to reach the desktop.
-pub fn set_mode_pending(state: &Path, pending: bool) -> Result<(), IoError> {
+fn set_mode_pending(state: &Path, pending: bool) -> Result<(), IoError> {
     let path = state.join(MODE_PENDING_FILE);
     if pending {
         return crate::atomic::write_atomic(&path, "");
@@ -445,7 +486,7 @@ mod tests {
         assert_eq!(mode(dir.path()).expect("mode"), Mode::Fill);
         for name in Mode::NAMES {
             let chosen = Mode::from_name(name).expect("known mode");
-            set_mode(dir.path(), chosen).expect("set");
+            change_mode(dir.path(), chosen, None).expect("set");
             assert_eq!(mode(dir.path()).expect("mode"), chosen);
             assert_eq!(chosen.name(), name);
         }
@@ -464,19 +505,95 @@ mod tests {
     #[test]
     fn a_pending_mode_is_handed_over_once() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir_all(dir.path().join("current")).expect("mkdir");
         let recorder = crate::reload::RecordingExecutor::default();
 
-        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path(), Mode::Tile)
-            .expect("nothing pending");
+        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path()).expect("nothing pending");
         assert!(recorder.calls().is_empty());
 
-        set_mode_pending(dir.path(), true).expect("pending");
-        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path(), Mode::Tile)
-            .expect("delivered");
-        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path(), Mode::Tile)
-            .expect("nothing pending");
-        assert_eq!(recorder.calls().len(), 1, "{:?}", recorder.calls());
+        change_mode(dir.path(), Mode::Tile, None).expect("recorded");
+        recorder.will_output(&["ok\n"]);
+        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path()).expect("delivered");
+        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path()).expect("nothing pending");
+        assert_eq!(
+            recorder.calls(),
+            ["noctalia msg config-set wallpaper.fill_mode \"repeat\""]
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_delivery_stays_pending() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recorder = crate::reload::RecordingExecutor::default();
+        change_mode(
+            dir.path(),
+            Mode::Stretch,
+            Some((Desktop::Hyprland, &recorder)),
+        )
+        .expect_err("no ok reply");
+        assert!(dir.path().join(MODE_PENDING_FILE).exists());
+
+        recorder.will_output(&["ok\n"]);
+        deliver_pending_mode(Desktop::Hyprland, &recorder, dir.path()).expect("delivered");
+        assert!(!dir.path().join(MODE_PENDING_FILE).exists());
+    }
+
+    /// Records a newer mode from another riso while the first delivery is
+    /// still waiting for the desktop's reply.
+    struct Interleaving<'a> {
+        state: &'a Path,
+        calls: std::cell::RefCell<Vec<String>>,
+        newer: std::cell::RefCell<Option<std::thread::JoinHandle<Result<(), ModeError>>>>,
+    }
+
+    impl Executor for Interleaving<'_> {
+        fn run(&self, _: &str, _: &[String]) -> Result<(), ReloadError> {
+            Ok(())
+        }
+        fn capture(&self, _: &str, args: &[String]) -> Result<String, ReloadError> {
+            self.calls.borrow_mut().push(args.join(" "));
+            let mut newer = self.newer.borrow_mut();
+            if newer.is_none() {
+                let state = self.state.to_path_buf();
+                let handle = std::thread::spawn(move || change_mode(&state, Mode::Fit, None));
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                assert!(!handle.is_finished(), "the newer mode waits for the lock");
+                *newer = Some(handle);
+            }
+            Ok("ok\n".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_mode_recorded_during_a_delivery_is_not_marked_delivered() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        change_mode(dir.path(), Mode::Tile, None).expect("recorded");
+        let exec = Interleaving {
+            state: dir.path(),
+            calls: Default::default(),
+            newer: Default::default(),
+        };
+        deliver_pending_mode(Desktop::Hyprland, &exec, dir.path()).expect("delivered");
+        let newer = exec
+            .newer
+            .borrow_mut()
+            .take()
+            .expect("newer change started");
+        newer.join().expect("thread").expect("newer recorded");
+
+        assert_eq!(mode(dir.path()).expect("mode"), Mode::Fit);
+        assert!(
+            dir.path().join(MODE_PENDING_FILE).exists(),
+            "fit still pending"
+        );
+        deliver_pending_mode(Desktop::Hyprland, &exec, dir.path()).expect("delivered");
+        assert_eq!(
+            *exec.calls.borrow(),
+            [
+                "msg config-set wallpaper.fill_mode \"repeat\"",
+                "msg config-set wallpaper.fill_mode \"fit\""
+            ]
+        );
+        assert!(!dir.path().join(MODE_PENDING_FILE).exists());
     }
 
     #[test]
