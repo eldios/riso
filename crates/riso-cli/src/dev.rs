@@ -57,6 +57,7 @@ fn render(
         template_dirs,
         dry_run,
         builtin: !no_builtin,
+        theme_dir: Some(theme.to_path_buf()),
         ..Default::default()
     };
     let report = render_theme(&palette, out, &options).map_err(|e| e.to_string())?;

@@ -88,6 +88,10 @@ pub struct Options {
     pub dry_run: bool,
     /// Fall back to the templates compiled into the binary.
     pub builtin: bool,
+    /// The theme's own directory, when the output may hold files from an
+    /// earlier render: only a file the theme carries outranks a template.
+    /// Without it, every file already in the output is the theme's.
+    pub theme_dir: Option<PathBuf>,
 }
 
 impl Options {
@@ -126,7 +130,7 @@ pub fn render_theme(
             claimed.insert(name.clone(), ());
 
             let target = out_dir.join(&name);
-            if target.exists() {
+            if is_own(&target, &name, options) {
                 report.outcomes.push(Outcome::Kept {
                     target,
                     template: path,
@@ -149,7 +153,7 @@ pub fn render_theme(
             claimed.insert(name.clone(), ());
 
             let target = out_dir.join(&name);
-            if target.exists() {
+            if is_own(&target, &name, options) {
                 report.outcomes.push(Outcome::Kept {
                     target,
                     template: PathBuf::from(format!("<built-in>/{name}")),
@@ -174,6 +178,14 @@ pub fn render_theme(
     }
 
     Ok(report)
+}
+
+/// Whether the theme carries `name` itself, which no template overrides.
+fn is_own(target: &Path, name: &str, options: &Options) -> bool {
+    match &options.theme_dir {
+        Some(theme) => theme.join(name).exists(),
+        None => target.exists(),
+    }
 }
 
 fn skip(name: &String, options: &Options, claimed: &BTreeMap<String, ()>) -> bool {
@@ -237,6 +249,38 @@ mod tests {
     fn write(path: &Path, contents: &str) {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         std::fs::write(path, contents).expect("write");
+    }
+
+    #[test]
+    fn with_the_theme_named_only_its_own_files_outrank_a_template() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let templates = dir.path().join("templates");
+        let theme = dir.path().join("theme");
+        let out = dir.path().join("out");
+        write(&templates.join("app.conf.tpl"), "bg={{ background }}");
+        write(&templates.join("own.conf.tpl"), "bg={{ background }}");
+        write(&theme.join("own.conf"), "mine");
+        // What an earlier render left behind.
+        write(&out.join("app.conf"), "bg=#stale");
+        let options = Options {
+            template_dirs: vec![templates],
+            theme_dir: Some(theme),
+            dry_run: true,
+            ..Default::default()
+        };
+
+        let report = render_theme(&palette(), &out, &options).expect("render");
+
+        let rendered: Vec<_> = report.rendered().cloned().collect();
+        let kept: Vec<_> = report.kept().cloned().collect();
+        assert!(
+            matches!(&rendered[..], [Outcome::Rendered { target, .. }] if target.ends_with("app.conf")),
+            "{rendered:?}"
+        );
+        assert!(
+            matches!(&kept[..], [Outcome::Kept { target, .. }] if target.ends_with("own.conf")),
+            "{kept:?}"
+        );
     }
 
     #[test]

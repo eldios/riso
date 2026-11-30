@@ -245,6 +245,7 @@ fn build(
             only: request.parts.only.clone(),
             dry_run: false,
             builtin: request.builtin_templates,
+            theme_dir: None,
         },
     )?;
 
