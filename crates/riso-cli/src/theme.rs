@@ -236,7 +236,14 @@ fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
     let plugins: Vec<_> = applied
         .plugins
         .iter()
-        .map(|p| serde_json::json!({ "id": p.id, "written": p.written, "skipped": p.skipped }))
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id,
+                "written": p.written,
+                "skipped": p.skipped,
+                "failed": p.failed,
+            })
+        })
         .collect();
     let summary = serde_json::json!({
         "theme": applied.name,
@@ -269,6 +276,13 @@ fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
     for plugin in &applied.plugins {
         if let Some(reason) = &plugin.skipped {
             eprintln!("riso: skipped plugin {}: {reason}", plugin.id);
+        }
+        if let Some(reason) = &plugin.failed {
+            eprintln!(
+                "riso: plugin {} stopped after writing {} file(s): {reason}",
+                plugin.id,
+                plugin.written.len()
+            );
         }
     }
     // The theme is in place; the desktop or the configured command failing

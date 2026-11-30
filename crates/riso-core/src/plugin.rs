@@ -116,7 +116,10 @@ pub struct Plugin {
 pub struct Applied {
     pub id: String,
     pub written: Vec<PathBuf>,
+    /// Why nothing was written.
     pub skipped: Option<String>,
+    /// Why writing or reloading stopped after `written` were in place.
+    pub failed: Option<String>,
 }
 
 /// Load every plugin in the given directories, weakest first.
@@ -202,20 +205,34 @@ pub fn apply(
         outputs.push((target, contents));
     }
 
-    let mut store = store;
+    let published = publish(outputs, store, &mut applied.written)
+        .and_then(|()| reload(&plugin.manifest.reload, exec));
+    applied.failed = published.err().map(|error| error.to_string());
+    Ok(applied)
+}
+
+/// Write every output, recording each one in `written` as it lands, so a
+/// failure part way still says which files changed.
+fn publish(
+    outputs: Vec<(PathBuf, String)>,
+    mut store: Option<&mut crate::snapshot::Store>,
+    written: &mut Vec<PathBuf>,
+) -> Result<(), PluginError> {
     for (target, contents) in outputs {
         if let Some(store) = store.as_deref_mut() {
             store.capture(&target)?;
         }
         write_atomic(&target, &contents)?;
-        applied.written.push(target);
+        written.push(target);
     }
+    Ok(())
+}
 
-    if let Some((program, args)) = plugin.manifest.reload.split_first() {
+fn reload(command: &[String], exec: &dyn Executor) -> Result<(), PluginError> {
+    if let Some((program, args)) = command.split_first() {
         exec.run(program, args)?;
     }
-
-    Ok(applied)
+    Ok(())
 }
 
 /// The warning written at the top of a plugin's output, in whatever comment
@@ -442,6 +459,70 @@ mod tests {
         assert!(
             !dir.path().join("one.conf").exists(),
             "a file was written before the failure"
+        );
+    }
+
+    #[test]
+    fn a_failed_write_names_the_files_already_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plugins = dir.path().join("plugins");
+        let plugin = plugin_at(
+            &plugins,
+            "two",
+            "id = \"two\"\napi = 1\nreload = [\"touch\", \"/tmp/x\"]\n\n[[render]]\ntemplate = \"t.tpl\"\ntarget = \"~/one.conf\"\n\n[[render]]\ntemplate = \"t.tpl\"\ntarget = \"~/blocked/two.conf\"\n",
+        );
+        std::fs::write(plugin.join("t.tpl"), "bg {{ background }}\n").expect("write");
+        // A file where the second target needs a directory.
+        std::fs::write(dir.path().join("blocked"), "").expect("write");
+
+        let found = discover(&[plugins]).expect("discover");
+        let recorder = RecordingExecutor::default();
+        let applied =
+            apply(&found[0], &palette(), dir.path(), None, &recorder).expect("reported, not lost");
+
+        assert_eq!(applied.written, [dir.path().join("one.conf")]);
+        assert_eq!(applied.skipped, None);
+        assert!(applied.failed.is_some());
+        assert!(recorder.calls().is_empty(), "reloaded after a failed write");
+    }
+
+    #[test]
+    fn a_reload_that_cannot_run_keeps_the_files_on_record() {
+        struct NoProgram;
+        impl Executor for NoProgram {
+            fn run(&self, program: &str, _: &[String]) -> Result<(), crate::reload::ReloadError> {
+                Err(crate::reload::ReloadError::Spawn(
+                    program.to_owned(),
+                    std::io::Error::from(std::io::ErrorKind::NotFound),
+                ))
+            }
+            fn capture(
+                &self,
+                program: &str,
+                args: &[String],
+            ) -> Result<String, crate::reload::ReloadError> {
+                self.run(program, args).map(|()| String::new())
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plugins = dir.path().join("plugins");
+        let plugin = plugin_at(
+            &plugins,
+            "one",
+            "id = \"one\"\napi = 1\nreload = [\"gone\"]\n\n[[render]]\ntemplate = \"t.tpl\"\ntarget = \"~/one.conf\"\n",
+        );
+        std::fs::write(plugin.join("t.tpl"), "bg {{ background }}\n").expect("write");
+
+        let found = discover(&[plugins]).expect("discover");
+        let applied = apply(&found[0], &palette(), dir.path(), None, &NoProgram).expect("applied");
+
+        assert_eq!(applied.written, [dir.path().join("one.conf")]);
+        assert!(
+            applied
+                .failed
+                .as_deref()
+                .is_some_and(|f| f.contains("gone")),
+            "{applied:?}"
         );
     }
 
