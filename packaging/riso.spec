@@ -39,6 +39,7 @@ install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_datadir}/doc/%{name}/READM
 - a background command that plays videos gets an image's loop from backgrounds/loops/ in its place
 - theme set renders hyprland.conf with the theme's border colors for hyprlang configs
 - validate no longer warns about file or theme size
+- catalog entries are checked before they reach git, curl or the disk, and validation no longer reads videos into memory
 
 * Sat Nov 28 2026 Emanuele Calo <me@lele.rip> - 0.8.0-1
 - Track Omarchy 4.6: accent fallback, packaged backgrounds, new retint steps and the theme-set hook

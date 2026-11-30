@@ -244,11 +244,15 @@ fn is_licence(lowercase_name: &str) -> bool {
         && (extension.is_empty() || DOC_EXTENSIONS.contains(&extension))
 }
 
+/// A file the line scan skips: binary data no program reads as text. A
+/// video counts too, which keeps a large loop out of memory.
 fn is_binary(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| BINARY_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+    crate::background::is_video(path)
+        || path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| BINARY_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+            .unwrap_or(false)
 }
 
 fn is_documentation(path: &Path) -> bool {
@@ -738,6 +742,19 @@ mod tests {
             !Finding::NoLicense.is_fatal(),
             "licensing is policy, not danger"
         );
+    }
+
+    #[test]
+    fn a_video_is_never_read_as_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        let loops = path.join("backgrounds/loops");
+        std::fs::create_dir_all(&loops).expect("mkdir");
+        // Text that would be a finding in a config file: a video is only
+        // ever decoded by a player, so its bytes are never scanned.
+        std::fs::write(loops.join("1.mp4"), "bind = SUPER, X, exec, /home/x/run\n").expect("write");
+
+        assert_eq!(findings(&path), []);
     }
 
     #[test]
