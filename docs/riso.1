@@ -119,6 +119,8 @@ and
 .B theme update
 refuse a theme with any of these unless given
 .BR \-\-trust .
+.B \-\-warn\-only
+reports the findings without failing on them.
 .TP
 .BI "theme remove " name
 Remove a theme
@@ -170,7 +172,7 @@ repeats it. The mode is kept in
 and reaches every renderer that takes one:
 .B background\-command
 gets it as
-.B $2
+.I $2
 on every change, Noctalia takes all five (its
 .B crop
 and
@@ -212,7 +214,9 @@ is not given) and
 to keep Omarchy's theme directories out of the search path),
 .B background\-command
 (a shell command run on every wallpaper change with the file as
-.IR $1 ,
+.I $1
+and the scaling mode as
+.IR $2 ,
 for whatever draws the wallpaper; an empty value removes it; a non-zero
 exit is reported with its status and makes
 .B riso
@@ -299,7 +303,9 @@ reports what would be written without writing it.
 .B restore
 Put back every file
 .B riso
-wrote over.
+wrote over, or with
+.BI \-\-path " PATH"
+that one file.
 .TP
 .B uninstall
 Put everything back and forget the generated theme. Requires
@@ -356,11 +362,26 @@ One of
 Detected from the session when not given.
 .TP
 .B \-\-no\-reload
-Write the files without telling the desktop.
+Write the files without telling the desktop or running
+.BR background\-command .
 .TP
 .B \-\-no\-builtin
 Ignore the templates compiled into
 .BR riso .
+.TP
+.BI \-\-into " DIR"
+Where
+.BR "theme install" ", " update " and " remove
+find installed themes, and
+.BR "plugin install" " and " remove
+installed plugins. Defaults to
+.I ~/.config/riso/themes
+and
+.IR ~/.config/riso/plugins .
+.TP
+.BI \-\-name " NAME"
+Install a theme or a plugin under this directory name instead of the one
+derived from its source.
 .SH THEMES
 Without
 .BR \-\-themes ,
@@ -449,6 +470,25 @@ Colon-separated list of extra theme directories. This is how a distribution or
 a session points
 .B riso
 at the themes it ships.
+.TP
+.B RISO_CAROUSEL_APPLY
+A shell command the pickers run on a theme pick instead of
+.BR "riso theme set" ,
+with the pick appended as one argument: how a machine's own wrapper carries
+a theme to the shells it runs. Options given to the picker need riso's own
+command, so with any of them the wrapper is not used.
+.TP
+.B RISO_CAROUSEL_APPLY_BG
+The same for a wallpaper pick, instead of
+.BR "riso backgrounds set" .
+.TP
+.B RISO_DECLARATIVE
+.B 1
+declares a system whose configuration is managed declaratively, so
+.B config wire
+only shows the lines to add, and
+.B 0
+declares one that is not. Unset, NixOS is detected.
 .TP
 .B OMARCHY_PACKAGED_THEMES_PATH
 Where Omarchy's packages install theme backgrounds, read on an Omarchy

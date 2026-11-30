@@ -170,9 +170,10 @@ riso theme set --tui
 | `riso theme get\|list` | what is applied, what is installed |
 | `riso theme update` | bring installed themes up to date |
 | `riso theme validate <path>` | is this safe to install |
+| `riso theme remove <name>` | remove a theme riso installed |
 | `riso backgrounds set\|next` | the wallpaper: which image... |
 | `riso backgrounds mode\|get` | ...and how it is scaled: fill, fit, center, stretch, tile |
-| `riso plugin list` | what teaches riso about more applications |
+| `riso plugin list\|install\|remove` | what teaches riso about more applications |
 | `riso dev palette\|render` | theme-author tools |
 | `riso config` | the few persistent options |
 | `riso config check [name]` | can this system carry riso, whole or one check by name |
