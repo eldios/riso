@@ -11,16 +11,26 @@ use crate::data::{Purpose, What};
 
 const CAROUSEL_QML: &str = include_str!("../../../carousel/shell.qml");
 
+/// Where the carousel's QML is written: the session's runtime directory, or
+/// riso's cache. Never the shared temporary directory, where another user
+/// could have planted the path first and the session would run their QML.
+fn carousel_dir(runtime: Option<std::ffi::OsString>, cache: PathBuf) -> PathBuf {
+    match runtime.filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("riso-carousel"),
+        None => cache.join("carousel"),
+    }
+}
+
 pub fn run(what: What, purpose: Purpose) -> Result<(), String> {
     let exe = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .to_string_lossy()
         .into_owned();
 
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("riso-carousel");
+    let base = carousel_dir(
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        crate::paths::cache_dir()?,
+    );
     riso_core::atomic::write_atomic(&base.join("shell.qml"), CAROUSEL_QML)
         .map_err(|e| e.to_string())?;
 
@@ -87,7 +97,8 @@ fn shell_quote(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::shell_quote;
+    use super::{carousel_dir, shell_quote};
+    use std::path::PathBuf;
 
     #[test]
     fn quotes_a_value_into_one_inert_shell_word() {
@@ -98,5 +109,17 @@ mod tests {
             .output()
             .expect("sh");
         assert_eq!(String::from_utf8_lossy(&output.stdout), hostile);
+    }
+
+    #[test]
+    fn the_carousel_never_lands_in_the_shared_temporary_directory() {
+        let cache = PathBuf::from("/home/u/.cache/riso");
+        assert_eq!(
+            carousel_dir(Some("/run/user/1000".into()), cache.clone()),
+            PathBuf::from("/run/user/1000/riso-carousel")
+        );
+        for runtime in [None, Some("".into())] {
+            assert_eq!(carousel_dir(runtime, cache.clone()), cache.join("carousel"));
+        }
     }
 }

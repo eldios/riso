@@ -93,10 +93,9 @@ pub fn catalog_rows(exec: &dyn riso_core::reload::Executor, index_url: &str) -> 
     let Ok(index) = catalog::fetch_index(exec, index_url) else {
         return Vec::new();
     };
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .map(|base| base.join("riso/previews"));
+    let cache = crate::paths::cache_dir()
+        .ok()
+        .map(|base| base.join("previews"));
 
     index
         .themes
