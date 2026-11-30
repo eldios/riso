@@ -251,8 +251,10 @@ pub(crate) fn unproduced_fragments(config_home: &Path, current: &Path) -> Vec<(P
             let wired = if wiring.link {
                 std::fs::read_link(&config).is_ok_and(|target| target == fragment)
             } else {
+                // Reading a FIFO or a device could block `theme set` forever.
                 let needle = fragment.to_string_lossy();
-                has_live_line(&config, wiring, |line| line.contains(needle.as_ref()))
+                config.is_file()
+                    && has_live_line(&config, wiring, |line| line.contains(needle.as_ref()))
             };
             wired.then_some((config, fragment))
         })
@@ -721,5 +723,28 @@ mod tests {
         assert_eq!(unproduced_fragments(&home, &current).len(), 2);
         // A config wired to another state directory is not this apply's.
         assert!(unproduced_fragments(&home, &dir.path().join("elsewhere")).is_empty());
+    }
+
+    #[test]
+    fn a_config_that_is_not_a_regular_file_is_not_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (home, current) = (dir.path().join("config"), dir.path().join("current"));
+        std::fs::create_dir_all(home.join("kitty")).expect("mkdir");
+        std::fs::create_dir_all(&current).expect("mkdir");
+        let status = std::process::Command::new("mkfifo")
+            .arg(home.join("kitty/kitty.conf"))
+            .status()
+            .expect("mkfifo");
+        assert!(status.success());
+
+        // Opening a FIFO with no writer blocks, so a read would never return.
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(unproduced_fragments(&home, &current));
+        });
+        let found = result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("returns without reading the FIFO");
+        assert!(found.is_empty());
     }
 }
