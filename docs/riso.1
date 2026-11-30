@@ -136,8 +136,13 @@ declares that the configured
 plays them.
 .TP
 .BI "backgrounds mode " [mode]
-Set or print how the wallpaper is scaled
-.RB ( fill ", " fit ", " center ", " stretch ", " tile ).
+Set or print the scaling mode on record
+.RB ( fill ", " fit ", " center ", " stretch ", " tile ),
+kept in
+.I current/background.mode
+for a
+.B background\-command
+or a script to read. riso itself does not scale the wallpaper.
 .TP
 .B "backgrounds get"
 Print the wallpaper in use and its mode.

@@ -145,3 +145,22 @@ fn theme_set_generates_hyprland_conf_beside_the_theme_and_leaves_the_users_alone
         "general {\n    border_size = 3\n}\n"
     );
 }
+
+#[test]
+fn a_picker_refuses_the_options_it_would_not_honour() {
+    let sb = Sandbox::new();
+    for args in [
+        &["theme", "set", "--gui", "--state", "/tmp/x"][..],
+        &["theme", "set", "--tui", "--no-reload"],
+        &["theme", "install", "--tui", "--into", "/tmp/x"],
+        &["backgrounds", "set", "--gui", "--no-reload"],
+    ] {
+        let run = sb.riso(args);
+        assert!(!run.status.success(), "{args:?} was accepted");
+        assert!(
+            err(&run).contains("cannot be used with"),
+            "{args:?}: {}",
+            err(&run)
+        );
+    }
+}

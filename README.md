@@ -170,7 +170,7 @@ riso theme set --tui
 | `riso theme update` | bring installed themes up to date |
 | `riso theme validate <path>` | is this safe to install |
 | `riso backgrounds set\|next` | the wallpaper: which image... |
-| `riso backgrounds mode\|get` | ...and how it scales |
+| `riso backgrounds mode\|get` | ...and the scaling mode on record |
 | `riso plugin list` | what teaches riso about more applications |
 | `riso dev palette\|render` | theme-author tools |
 | `riso config` | the few persistent options |

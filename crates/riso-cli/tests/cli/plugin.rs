@@ -72,3 +72,28 @@ fn remove_touches_only_installed_plugins() {
         "a directory outside the plugins was removed"
     );
 }
+
+#[test]
+fn theme_set_with_a_plugin_prints_one_json_document() {
+    let sb = Sandbox::new();
+    sb.real_bin("git");
+    let repo = git_plugin_repo(&sb);
+    let run = sb.riso(&["plugin", "install", &format!("file://{}", repo.display())]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    sb.theme("tokyo-night");
+
+    let run = sb.riso(&[
+        "theme",
+        "set",
+        "tokyo-night",
+        "--desktop",
+        "none",
+        "--no-reload",
+        "-o",
+        "json",
+    ]);
+
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let parsed: serde_json::Value = serde_json::from_str(&out(&run)).expect("one JSON document");
+    assert_eq!(parsed["plugins"][0]["id"], "zed");
+}

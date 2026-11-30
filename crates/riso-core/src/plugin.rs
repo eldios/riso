@@ -186,22 +186,27 @@ pub fn apply(
         }
     }
 
-    let mut store = store;
+    // Every template is read and rendered before the first write, so a
+    // broken one leaves no output half updated.
+    let mut outputs = Vec::new();
     for render in &plugin.manifest.render {
         let source_path = plugin.dir.join(&render.template);
         let source = std::fs::read_to_string(&source_path)
             .map_err(|e| IoError::Read(source_path.clone(), e))?;
-
         let target = expand_home(&render.target, home);
-        if let Some(store) = store.as_deref_mut() {
-            store.capture(&target)?;
-        }
-
         // A plugin file lands among configuration the user owns, so it says
         // what it is: edits there are lost on the next theme change and
         // belong in the user's own config, which should include this file.
         let mut contents = banner(&target, &plugin.manifest.id).unwrap_or_default();
         contents.push_str(&template::render(&source, palette));
+        outputs.push((target, contents));
+    }
+
+    let mut store = store;
+    for (target, contents) in outputs {
+        if let Some(store) = store.as_deref_mut() {
+            store.capture(&target)?;
+        }
         write_atomic(&target, &contents)?;
         applied.written.push(target);
     }
@@ -411,6 +416,33 @@ mod tests {
         );
         assert_eq!(applied.written.len(), 1);
         assert_eq!(recorder.calls(), ["touch /tmp/x"]);
+    }
+
+    #[test]
+    fn a_missing_template_stops_the_plugin_before_it_writes_anything() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plugins = dir.path().join("plugins");
+        let plugin = plugin_at(
+            &plugins,
+            "two",
+            "id = \"two\"\napi = 1\n\n[[render]]\ntemplate = \"one.tpl\"\ntarget = \"~/one.conf\"\n\n[[render]]\ntemplate = \"gone.tpl\"\ntarget = \"~/two.conf\"\n",
+        );
+        std::fs::write(plugin.join("one.tpl"), "bg {{ background }}\n").expect("write");
+
+        let found = discover(&[plugins]).expect("discover");
+        let result = apply(
+            &found[0],
+            &palette(),
+            dir.path(),
+            None,
+            &RecordingExecutor::default(),
+        );
+
+        assert!(result.is_err());
+        assert!(
+            !dir.path().join("one.conf").exists(),
+            "a file was written before the failure"
+        );
     }
 
     #[test]

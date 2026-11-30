@@ -127,6 +127,9 @@ pub struct Applied {
     /// How the configured `background-command` failed, if it did. The
     /// theme is in place either way; the caller decides what to report.
     pub painter_error: Option<ReloadError>,
+    /// How telling the desktop failed, if it did. Like the painter's, it
+    /// stops nothing that does not depend on it.
+    pub reload_error: Option<ApplyError>,
 }
 
 /// Apply `request.name`, in whole or in the parts the request names.
@@ -179,12 +182,13 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
     }
 
     if !request.skip_reload {
-        notify(
+        applied.reload_error = notify(
             request.desktop,
             &target,
             request.shell_config.as_deref(),
             exec,
-        )?;
+        )
+        .err();
         // A desktop that draws its own wallpaper repaints it only when told:
         // handing over the palette retints the shell, it does not change the
         // image. Best effort, like every other consumer of the theme.
@@ -264,8 +268,9 @@ fn write_derived_palette(staging: &Path) -> Result<(), ApplyError> {
     Ok(())
 }
 
-/// Choose the theme's next wallpaper and point the current-background link at
-/// it. A theme with no images leaves the link untouched.
+/// Settle the theme's wallpaper and point the current-background link at it:
+/// the one remembered for the theme, else the one showing, else the first.
+/// A theme with no images leaves the link untouched.
 fn set_background(
     request: &Request,
     name: &str,
@@ -286,9 +291,7 @@ fn set_background(
     let link_path = current.join(BACKGROUND_LINK);
 
     // A theme the user has already picked a wallpaper for gets that one back,
-    // which is what makes a theme a look rather than a lottery. Only a theme
-    // with no choice on record cycles, so a second apply still moves through
-    // the images a theme ships with.
+    // which is what makes a theme a look rather than a lottery.
     // A video remembered from a desktop that plays them is no choice on one
     // that cannot, but it stays on record for when that desktop is back.
     let remembered = background::remembered(&request.state_dir, name);
@@ -581,6 +584,47 @@ mod tests {
             std::fs::read_to_string(f.state.join("current/theme.name")).expect("read"),
             "tokyo-night\n"
         );
+    }
+
+    #[test]
+    fn a_desktop_that_cannot_be_told_does_not_stop_the_rest() {
+        /// No hyprctl on the PATH: spawning it fails, everything else runs.
+        #[derive(Default)]
+        struct NoHyprctl(RecordingExecutor);
+        impl Executor for NoHyprctl {
+            fn run(&self, program: &str, args: &[String]) -> Result<(), ReloadError> {
+                if program == "hyprctl" {
+                    return Err(ReloadError::Spawn(
+                        program.to_owned(),
+                        std::io::Error::from(std::io::ErrorKind::NotFound),
+                    ));
+                }
+                self.0.run(program, args)
+            }
+            fn capture(&self, program: &str, args: &[String]) -> Result<String, ReloadError> {
+                self.0.capture(program, args)
+            }
+        }
+        let f = fixture();
+        write(&f.system.join("tokyo-night/backgrounds/1-night.png"), "png");
+        let mut request = request(&f, "tokyo-night");
+        request.desktop = Desktop::Hyprland;
+        request.painter = Some(Painter {
+            command: "viewer \"$1\"".to_owned(),
+            videos: false,
+        });
+        request.hooks = vec!["retint-editor".to_owned()];
+        let exec = NoHyprctl::default();
+
+        let applied = apply(&request, &exec).expect("the theme is in place");
+
+        assert!(applied.reload_error.is_some());
+        let calls = exec.0.calls();
+        assert!(
+            calls.iter().any(|c| c.starts_with("sh -c viewer")),
+            "{calls:?}"
+        );
+        assert_eq!(applied.hooks_run, ["retint-editor"]);
     }
 
     #[test]

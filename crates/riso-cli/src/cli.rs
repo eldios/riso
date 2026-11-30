@@ -157,10 +157,10 @@ pub(crate) enum BgAction {
         /// Image file; omit it to pick with --gui or --tui
         image: Option<PathBuf>,
         /// Pick from the full-screen carousel (needs quickshell)
-        #[arg(long, conflicts_with_all = ["image", "tui"])]
+        #[arg(long, conflicts_with_all = ["image", "tui", "state", "no_reload"])]
         gui: bool,
         /// Pick from a picker drawn in the terminal
-        #[arg(long, conflicts_with = "image")]
+        #[arg(long, conflicts_with_all = ["image", "no_reload"])]
         tui: bool,
         /// Where the generated theme lives
         #[arg(long, value_name = "DIR")]
@@ -177,7 +177,7 @@ pub(crate) enum BgAction {
         #[arg(long)]
         no_reload: bool,
     },
-    /// Set or, with no argument, print how the wallpaper is scaled
+    /// Set or print the scaling mode on record, for a background command to read
     #[command(visible_alias = "m")]
     Mode {
         #[arg(value_parser = ["fill", "fit", "center", "stretch", "tile"])]
@@ -202,10 +202,10 @@ pub(crate) enum ThemeAction {
         /// with --gui or --tui.
         name: Option<String>,
         /// Pick from the full-screen carousel (needs quickshell)
-        #[arg(long, conflicts_with_all = ["name", "tui"])]
+        #[arg(long, conflicts_with_all = ["name", "tui", "state", "no_reload", "theme_dirs", "template_dirs", "no_builtin", "desktop", "plugin_dirs"])]
         gui: bool,
         /// Pick from a picker drawn in the terminal
-        #[arg(long, conflicts_with = "name")]
+        #[arg(long, conflicts_with_all = ["name", "no_reload", "theme_dirs", "template_dirs", "no_builtin", "desktop", "plugin_dirs"])]
         tui: bool,
         /// Theme directory; repeat for more, later ones overlay earlier ones.
         /// Defaults to riso's search path.
@@ -245,10 +245,10 @@ pub(crate) enum ThemeAction {
         #[arg(long = "themes", value_name = "DIR")]
         theme_dirs: Vec<PathBuf>,
         /// Browse previews in the full-screen carousel, read-only
-        #[arg(long, conflicts_with = "tui")]
+        #[arg(long, conflicts_with_all = ["tui", "theme_dirs"])]
         gui: bool,
         /// Browse previews in the terminal, read-only
-        #[arg(long)]
+        #[arg(long, conflicts_with = "theme_dirs")]
         tui: bool,
     },
     /// Install a theme from the catalog or from any git repository
@@ -258,10 +258,10 @@ pub(crate) enum ThemeAction {
         /// catalog with --gui or --tui.
         source: Option<String>,
         /// Browse the catalog in the full-screen carousel; Enter installs
-        #[arg(long, conflicts_with_all = ["source", "tui"])]
+        #[arg(long, conflicts_with_all = ["source", "tui", "into", "name", "trust"])]
         gui: bool,
         /// Browse the catalog in the terminal; Enter installs
-        #[arg(long, conflicts_with = "source")]
+        #[arg(long, conflicts_with_all = ["source", "into", "name", "trust"])]
         tui: bool,
         /// Where to install; defaults to the user theme directory
         #[arg(long, value_name = "DIR")]

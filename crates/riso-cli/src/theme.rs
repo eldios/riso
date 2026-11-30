@@ -201,6 +201,11 @@ fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
     let applied = apply(request, &ProcessExecutor).map_err(|e| e.to_string())?;
     report_warnings(&applied.warnings);
     let desktop = request.desktop.name();
+    let plugins: Vec<_> = applied
+        .plugins
+        .iter()
+        .map(|p| serde_json::json!({ "id": p.id, "written": p.written, "skipped": p.skipped }))
+        .collect();
     let summary = serde_json::json!({
         "theme": applied.name,
         "target": applied.target,
@@ -208,6 +213,7 @@ fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
         "kept": applied.report.kept().count(),
         "desktop": desktop,
         "background": applied.background,
+        "plugins": plugins,
     });
     if !emit(output, &summary)? {
         println!(
@@ -220,22 +226,31 @@ fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
         if let Some(background) = &applied.background {
             println!("background {}", background.display());
         }
-    }
-    for plugin in &applied.plugins {
-        match &plugin.skipped {
-            Some(reason) => eprintln!("riso: skipped plugin {}: {reason}", plugin.id),
-            None => println!(
+        for plugin in applied.plugins.iter().filter(|p| p.skipped.is_none()) {
+            println!(
                 "plugin {} wrote {} file(s)",
                 plugin.id,
                 plugin.written.len()
-            ),
+            );
         }
     }
-    // The theme is in place; the configured command failing is still a
-    // failure the exit status has to carry.
-    match applied.painter_error {
-        Some(error) => Err(error.to_string()),
-        None => Ok(()),
+    for plugin in &applied.plugins {
+        if let Some(reason) = &plugin.skipped {
+            eprintln!("riso: skipped plugin {}: {reason}", plugin.id);
+        }
+    }
+    // The theme is in place; the desktop or the configured command failing
+    // is still a failure the exit status has to carry.
+    let failures: Vec<String> = [
+        applied.reload_error.map(|e| e.to_string()),
+        applied.painter_error.map(|e| e.to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    match failures.as_slice() {
+        [] => Ok(()),
+        errors => Err(errors.join("; ")),
     }
 }
 
