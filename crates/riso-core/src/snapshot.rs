@@ -52,8 +52,15 @@ impl Store {
         std::fs::create_dir_all(root).map_err(|e| IoError::Write(root.into(), e))?;
 
         let path = root.join(REGISTRY_FILE);
+        // Only a missing registry is an empty one: one that cannot be read
+        // still names backups, and treating it as empty would forget them.
         let registry = match std::fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Ok(raw) => serde_json::from_str(&raw).map_err(|e| {
+                IoError::Read(
+                    path.clone(),
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+                )
+            })?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Registry::default(),
             Err(e) => return Err(IoError::Read(path, e)),
         };
@@ -103,13 +110,12 @@ impl Store {
         let is_symlink = std::fs::symlink_metadata(target)
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
-        let outcome = match entry.backup {
+        let outcome = match &entry.backup {
             Some(backup) => {
                 if is_symlink {
                     std::fs::remove_file(target).map_err(|e| IoError::Write(target.into(), e))?;
                 }
-                std::fs::copy(&backup, target).map_err(|e| IoError::Write(target.into(), e))?;
-                let _ = std::fs::remove_file(&backup);
+                std::fs::copy(backup, target).map_err(|e| IoError::Write(target.into(), e))?;
                 Restored::Contents(target.to_path_buf())
             }
             None => {
@@ -120,8 +126,16 @@ impl Store {
             }
         };
 
+        // The copy goes only once the registry no longer names it, so a
+        // registry that cannot be written leaves a restore that can be rerun.
         self.registry.entries.remove(target);
-        self.persist()?;
+        if let Err(error) = self.persist() {
+            self.registry.entries.insert(target.to_path_buf(), entry);
+            return Err(error);
+        }
+        if let Some(backup) = &entry.backup {
+            let _ = std::fs::remove_file(backup);
+        }
         Ok(Some(outcome))
     }
 
@@ -167,15 +181,33 @@ impl Store {
 
     /// A backup name derived from the full path, so two files with the same
     /// name in different directories cannot overwrite each other's copy.
+    /// Flattening is not one to one (`a/b` and `a%b` meet), so a name a
+    /// copy already holds gets a numeric suffix.
     fn backup_path(&self, target: &Path) -> PathBuf {
         let flattened: String = target
             .to_string_lossy()
             .chars()
             .map(|c| if c == '/' { '%' } else { c })
             .collect();
-        self.root
+        let base = self
+            .root
             .join(BACKUP_DIR)
-            .join(flattened.trim_start_matches('%'))
+            .join(flattened.trim_start_matches('%'));
+        let taken = |path: &Path| {
+            path.exists()
+                || self
+                    .registry
+                    .entries
+                    .values()
+                    .any(|entry| entry.backup.as_deref() == Some(path))
+        };
+        let mut candidate = base.clone();
+        let mut n = 1;
+        while taken(&candidate) {
+            candidate = PathBuf::from(format!("{}.{n}", base.display()));
+            n += 1;
+        }
+        candidate
     }
 }
 
@@ -286,6 +318,62 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&one).expect("read"), "ONE");
         assert_eq!(std::fs::read_to_string(&two).expect("read"), "TWO");
+    }
+
+    #[test]
+    fn paths_that_flatten_alike_keep_separate_copies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let nested = dir.path().join("a/b.conf");
+        let flat = dir.path().join("a%b.conf");
+        write(&nested, "NESTED");
+        write(&flat, "FLAT");
+
+        let mut store = Store::open(&dir.path().join("state")).expect("open");
+        store.capture(&nested).expect("capture nested");
+        store.capture(&flat).expect("capture flat");
+        std::fs::write(&nested, "X").expect("write");
+        std::fs::write(&flat, "Y").expect("write");
+
+        store.restore_all().expect("restore all");
+
+        assert_eq!(std::fs::read_to_string(&nested).expect("read"), "NESTED");
+        assert_eq!(std::fs::read_to_string(&flat).expect("read"), "FLAT");
+    }
+
+    #[test]
+    fn an_unreadable_registry_is_an_error_not_an_empty_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("state");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join(REGISTRY_FILE), "{ not json").expect("write");
+
+        assert!(Store::open(&root).is_err());
+    }
+
+    #[test]
+    fn a_backup_outlives_a_registry_that_could_not_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("app.conf");
+        write(&target, "ORIGINAL");
+        let root = dir.path().join("state");
+        let mut store = Store::open(&root).expect("open");
+        store.capture(&target).expect("capture");
+        let backup = store.registry.entries[&target]
+            .backup
+            .clone()
+            .expect("backup");
+
+        // The registry sits in the root; the copies live one level down.
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        let result = store.restore(&target);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        assert!(result.is_err(), "the registry write was expected to fail");
+        assert!(
+            backup.is_file(),
+            "the copy the registry still names is gone"
+        );
     }
 
     #[test]

@@ -53,3 +53,16 @@ fn uninstall_restores_configs_and_forgets_the_state() {
     assert!(!sb.state().join("current").exists(), "state should be gone");
     let _ = out(&run);
 }
+
+#[test]
+fn uninstall_keeps_the_state_when_the_registry_cannot_be_read() {
+    let sb = Sandbox::new();
+    let registry = sb.state().join("ownership/ownership.json");
+    std::fs::create_dir_all(registry.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&registry, "{ not json").expect("write");
+
+    let run = sb.riso(&["uninstall", "--yes"]);
+
+    assert!(!run.status.success(), "stdout: {}", out(&run));
+    assert!(registry.is_file(), "the originals went with the state dir");
+}
