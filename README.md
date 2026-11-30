@@ -36,7 +36,8 @@ the files your desktop reads.
 - Your configs stay yours: riso renders fragments your configs include,
   and `riso restore` puts back every byte it ever wrote over
 - Hyprland, Sway, niri and Omarchy recognized from the session; reads
-  Omarchy themes byte-for-byte compatibly
+  Omarchy themes byte-for-byte compatibly. Hyprland gets `hyprland.lua`,
+  and `hyprland.conf` for hyprlang configs before Hyprland 0.57
 - Wallpapers per theme, remembered per theme
 - `riso config check` says what a fresh system is missing and the exact
   include line each application needs; `riso config apps` says what the

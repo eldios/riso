@@ -72,7 +72,9 @@ taken literally. For a single color, `hypr_gradient` emits a quoted string
 rather than a table, because Hyprland's Lua config expects a string there.
 `hyprlang_gradient` is riso's own, for the built-in `hyprland.conf`: hyprlang
 has no `#` spelling, so `#rrggbb` becomes `rgb(rrggbb)` and `#rrggbbaa`
-becomes `rgba(rrggbbaa)`.
+becomes `rgba(rrggbbaa)`. The fragment is for Hyprland before 0.57, the last
+releases that read hyprlang; from 0.57 Hyprland reads Lua configs only
+([0.57 release notes](https://hypr.land/news/update57/)).
 
 ## Palette resolution
 
