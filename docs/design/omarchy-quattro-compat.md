@@ -140,6 +140,16 @@ after rendering, each step best effort:
 - the `omarchy-theme-set-*` and `omarchy-restart-*` retint steps run in
   upstream's order, then `omarchy-hook theme-set <theme>`
 
+Loops in `backgrounds/loops/` arrive with the theme and are left to the shell,
+which plays them in their image's place. Elsewhere a `background-command` that
+plays videos gets an image's loop instead of the image; the background link
+and the remembered choice keep naming the image, as on Omarchy.
+
+The shell draws every background cropped to cover the screen, which is
+riso's `fill`, and takes no other scaling mode: `riso backgrounds mode`
+reaches Noctalia and a `background-command` there, and says so when another
+mode is chosen on Omarchy.
+
 Intro videos, the icon sets rendered from `.svg.tpl` templates, generated
 backgrounds and the glass mode are not reproduced.
 

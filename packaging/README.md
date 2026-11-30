@@ -80,6 +80,6 @@ nixpkgs.overlays = [ inputs.riso.overlays.default ];
 ## Verifying a build
 
 ```bash
-just ci            # format, lint, tests
+just ci            # format, lint, tests, Nix package build
 just conformance   # byte-for-byte against Omarchy's own renderer
 ```

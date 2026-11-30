@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Every riso command the README's table names must parse in the real CLI,
-# so the table cannot drift from the code unnoticed.
+# Every riso command the README names must parse in the real CLI, and
+# every flag it shows must be one that command's help lists, so the README
+# cannot drift from the code unnoticed.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -15,10 +16,17 @@ while IFS= read -r cmd; do
   args=$(printf '%s' "$cmd" \
     | sed -E 's/`//g; s/\\//g; s/riso //; s/<[^>]*>//g; s/\[[^]]*\]//g; s/\|[^ ]*//g; s/--[a-z-]+//g; s/  +/ /g; s/ +$//')
   # shellcheck disable=SC2086
-  if ! "$RISO" $args --help > /dev/null 2>&1; then
+  if ! help=$("$RISO" $args --help 2>&1); then
     echo "FAIL: riso $args (from: $cmd)"
     fail=1
+    continue
   fi
+  for flag in $(printf '%s' "$cmd" | grep -oE -- '--[a-z][a-z-]*' || true); do
+    if ! grep -qE -- "(^|[ ,])$flag([ =,]|$)" <<< "$help"; then
+      echo "FAIL: riso $args has no $flag (from: $cmd)"
+      fail=1
+    fi
+  done
 done < <(grep -oE '`riso [^`]+`' README.md | sort -u)
 
 [ "$fail" -eq 0 ] && echo "readme commands: all parse"

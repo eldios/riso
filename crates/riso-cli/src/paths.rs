@@ -15,6 +15,14 @@ pub(crate) fn home_dir() -> Result<PathBuf, String> {
         .map_err(|_| "HOME is not set".to_owned())
 }
 
+/// riso's own cache directory, under `XDG_CACHE_HOME` or `~/.cache`.
+pub(crate) fn cache_dir() -> Result<PathBuf, String> {
+    match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        Some(xdg) => Ok(PathBuf::from(xdg).join("riso")),
+        None => Ok(home_dir()?.join(".cache/riso")),
+    }
+}
+
 pub(crate) fn user_plugin_dir() -> Result<PathBuf, String> {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         if !xdg.is_empty() {

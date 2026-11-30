@@ -1,7 +1,7 @@
 # Builds from an already-compiled binary, so the same artifact ships in every
 # package. Run `cargo build --release` first.
 Name:           riso
-Version:        0.8.0
+Version:        0.8.1
 Release:        1%{?dist}
 Summary:        Ricing framework for Linux desktops
 
@@ -33,6 +33,30 @@ install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_datadir}/doc/%{name}/READM
 %doc %{_datadir}/doc/%{name}/README.md
 
 %changelog
+* Sat Nov 28 2026 Emanuele Calo <me@lele.rip> - 0.8.1-1
+- validate no longer warns about a missing licence when the theme has one under another accepted name
+- the Nix package builds again: its tests get the curl they call
+- a background command that plays videos gets an image's loop from backgrounds/loops/ in its place
+- validate no longer warns about file or theme size
+- catalog entries are checked before they reach git, curl or the disk, and validation no longer reads videos into memory
+- restore and uninstall never lose an original: an unreadable registry stops them, and copies no longer collide
+- theme install validates a clone before it appears; theme update validates a new revision before checking it out, keeps local edits and untracked files, and keeps a pinned theme the catalog cannot vouch for
+- the pickers offer only catalog entries install accepts, and hand the pick over as a catalog name
+- a catalog preview is downloaded into the file riso created, and a link put in its place is never shown
+- curl runs without the user's curlrc, so an option there can no longer send the catalog index or a preview elsewhere, and a catalog address starting with @ is refused before curl reads it as a list of URLs
+- a theme whose palette is alacritty.toml alone installs with --trust and hands the shell a colors.toml
+- theme set finishes the background command, hooks and plugins when the desktop cannot be told, and -o json prints one document
+- backgrounds mode is applied: background-command gets it as $2, Noctalia takes it (until it confirms, the mode goes again with the next wallpaper), and a new mode redraws the wallpaper
+- --gui and --tui pass the command's options on to the pick, and backgrounds also answers to riso bg
+- config check hands curl the catalog address with --url; a plugin that fails part way names the files it wrote
+- config check and config wire ignore commented-out include lines; dev render re-renders what an earlier run left
+- config check and config wire wire Hyprland only through hyprland.lua and never create it; remove by hand a source line for current/theme/hyprland.conf that riso 0.8.0 added to hyprland.conf
+- config wire writes nothing when a config was created, changed or removed between its plan and the confirmation, and leaves no record for riso restore after such a refusal
+- theme set names each wired config whose fragment it did not produce, as happens with --no-builtin
+- carousel-data catalog fails with an error on a catalog address starting with @ instead of listing nothing
+- writes keep a replaced file's permissions and never follow a planted temporary link; the carousel no longer uses the shared temporary directory
+- plugin remove only removes installed plugins; RISO_CATALOG sets the catalog index
+
 * Sat Nov 28 2026 Emanuele Calo <me@lele.rip> - 0.8.0-1
 - Track Omarchy 4.6: accent fallback, packaged backgrounds, new retint steps and the theme-set hook
 - Video wallpapers: played by Omarchy, or by a configured background-command (mpvpaper is an optional requirement)

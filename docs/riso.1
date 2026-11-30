@@ -1,4 +1,4 @@
-.TH RISO 1 "2026-11-28" "riso 0.8.0" "User Commands"
+.TH RISO 1 "2026-11-28" "riso 0.8.1" "User Commands"
 .SH NAME
 riso \- modular ricing framework
 .SH SYNOPSIS
@@ -25,7 +25,9 @@ is
 and
 .B backgrounds
 answers to
-.BR bg " and " b .
+.B b
+and
+.BR bg .
 .TP
 .BI "theme set " "[name] [--gui|--tui]"
 Render a theme, swap it in, and tell the running desktop. The name is folded
@@ -41,7 +43,10 @@ which must be on PATH) and
 .B \-\-tui
 draws the same picker in the terminal, with image previews where the
 terminal speaks kitty, sixel or iTerm2 graphics and unicode half-blocks
-anywhere else. In both, typing filters, arrows move, Enter applies.
+anywhere else. In both, typing filters, arrows move, Enter applies. Every
+other option given with a picker reaches the command its pick runs, and
+.BR \-\-state " and " \-\-themes
+also decide what it lists.
 .TP
 .B "theme get"
 Print the theme in use.
@@ -52,7 +57,10 @@ With
 .B \-\-gui
 or
 .B \-\-tui
-the same pickers open read-only, for looking at previews without applying.
+the same pickers open read-only, for looking at previews without applying,
+over the directories
+.B \-\-themes
+names when given.
 .TP
 .BI "theme install " "[source] [--gui|--tui]"
 Install from the catalog by name, or from any git URL. The theme is validated
@@ -61,13 +69,22 @@ before it is kept. Without a source,
 and
 .B \-\-tui
 browse the catalog with previews, and Enter installs the pick through the
-same gate.
+same gate, with the
+.BR \-\-into ", " \-\-name " and " \-\-trust
+given alongside.
 .TP
 .BI "theme update " [name]
 Bring installed themes to where they came from: the revision the catalog
 pins for themes it carries, the origin's tip for the rest. What arrives
-passes the same safety gate an install does; an update that fails it is
-rolled back to the revision that was trusted. Every installed theme,
+passes the same safety gate an install does, in a hidden directory beside
+the theme, and the theme moves to it only once it passed: an update that
+fails it never reaches
+.BR "theme set" .
+A theme with local changes to its files is left alone, and so is one with
+a file git does not track where the new revision puts one or inside a
+directory or submodule it replaces with a file, and a pinned
+theme the catalog has no entry for or cannot be reached about; all count
+as failed updates. Every installed theme,
 moved or not, is checked again, and the files it carries that only
 .B \-\-trust
 would admit today are named; nothing is removed or changed, and
@@ -102,6 +119,8 @@ and
 .B theme update
 refuse a theme with any of these unless given
 .BR \-\-trust .
+.B \-\-warn\-only
+reports the findings without failing on them.
 .TP
 .BI "theme remove " name
 Remove a theme
@@ -117,7 +136,10 @@ to guess.
 .B \-\-gui
 and
 .B \-\-tui
-open the same pickers over the current theme's wallpapers. The image in use
+open the same pickers over the current theme's wallpapers, and the pick is
+set with the
+.BR \-\-state " and " \-\-no\-reload
+given alongside. The image in use
 is recorded against the theme showing it, so returning to a theme returns
 to its image.
 .TP
@@ -134,8 +156,38 @@ declares that the configured
 plays them.
 .TP
 .BI "backgrounds mode " [mode]
-Set or print how the wallpaper is scaled
-.RB ( fill ", " fit ", " center ", " stretch ", " tile ).
+Set the scaling mode and draw the wallpaper on show with it, or print the
+mode in use:
+.B fill
+covers the screen and crops what overflows (the default),
+.B fit
+shows the whole image,
+.B center
+keeps its native size,
+.B stretch
+ignores its aspect ratio, and
+.B tile
+repeats it. The mode is kept in
+.I current/background.mode
+and reaches every renderer that takes one:
+.B background\-command
+gets it as
+.I $2
+on every change, Noctalia takes all five (its
+.B crop
+and
+.BR repeat " are " fill " and " tile ),
+and Omarchy draws its own wallpaper in
+.B fill
+only, which riso says when another mode is chosen there.
+Noctalia keeps the mode in its own settings, so riso hands it over
+only when the mode changes: when
+.B \-\-no\-reload
+was given, no Noctalia was running or it did not confirm the change, it
+goes with the next wallpaper riso draws. A running Noctalia refusing it,
+or not confirming it, is an error.
+.B \-\-no\-reload
+records the mode without drawing.
 .TP
 .B "backgrounds get"
 Print the wallpaper in use and its mode.
@@ -168,7 +220,9 @@ is not given) and
 to keep Omarchy's theme directories out of the search path),
 .B background\-command
 (a shell command run on every wallpaper change with the file as
-.IR $1 ,
+.I $1
+and the scaling mode as
+.IR $2 ,
 for whatever draws the wallpaper; an empty value removes it; a non-zero
 exit is reported with its status and makes
 .B riso
@@ -177,7 +231,14 @@ exit with an error, after the rest of the change is in place) and
 (set it to
 .B true
 when that command plays videos, which makes them wallpapers on any
-desktop). Outside Omarchy, video wallpapers require
+desktop, and hands it the loop of an image that has one: a video under
+the image's name in the
+.I loops/
+directory beside it, such as
+.I backgrounds/loops/1-road.mp4
+for
+.IR backgrounds/1-road.png ;
+the current background and the remembered choice keep naming the image). Outside Omarchy, video wallpapers require
 .BR mpvpaper (1),
 an optional requirement:
 .B riso
@@ -213,8 +274,13 @@ configs and files where an automatic edit could clash, showing the
 line to place by hand instead. On a declaratively managed system
 (NixOS is detected; RISO_DECLARATIVE=1 declares any other) nothing is
 ever edited: every line is only shown, to carry into the system
-configuration. A lua Hyprland config gets a dofile
-line for the hyprland.lua fragment riso renders from the palette.
+configuration. Hyprland is wired only through hyprland.lua, which
+Hyprland 0.55 and later read instead of hyprland.conf: it gets a dofile
+line for the hyprland.lua fragment riso renders from the palette. A
+missing hyprland.lua is never created, because one holding riso's line
+alone would replace a hyprlang hyprland.conf; that file is not wired,
+and a source line for current/theme/hyprland.conf added by riso 0.8.0
+is left for the user to remove.
 Noctalia is wired by a symlink instead of a line: its palettes
 directory gets riso.json pointing at the fragment, and every apply
 tells a running Noctalia to re-read it and to take the wallpaper.
@@ -245,7 +311,9 @@ reports what would be written without writing it.
 .B restore
 Put back every file
 .B riso
-wrote over.
+wrote over, or with
+.BI \-\-path " PATH"
+that one file.
 .TP
 .B uninstall
 Put everything back and forget the generated theme. Requires
@@ -288,7 +356,13 @@ catalog:
 .BR "theme install" " (including " \-\-gui " and " \-\-tui ),
 .BR "theme update" " and " "config check" .
 Defaults to
+.B RISO_CATALOG
+when it is set, else
 .IR https://catalog.riso.re/index.json .
+A catalog entry is used only when its name is a plain directory name and
+its repository and preview are
+.I https
+URLs; a pinned revision is resolved to a commit before it is checked out.
 .TP
 .BI \-\-desktop " NAME"
 One of
@@ -296,11 +370,30 @@ One of
 Detected from the session when not given.
 .TP
 .B \-\-no\-reload
-Write the files without telling the desktop.
+Write the files without telling the desktop or running
+.BR background\-command .
 .TP
 .B \-\-no\-builtin
 Ignore the templates compiled into
 .BR riso .
+An application with neither a file from the theme nor a user template
+then gets no fragment, and
+.B theme set
+names each wired config whose fragment is missing.
+.TP
+.BI \-\-into " DIR"
+Where
+.BR "theme install" ", " update " and " remove
+find installed themes, and
+.BR "plugin install" " and " remove
+installed plugins. Defaults to
+.I ~/.config/riso/themes
+and
+.IR ~/.config/riso/plugins .
+.TP
+.BI \-\-name " NAME"
+Install a theme or a plugin under this directory name instead of the one
+derived from its source.
 .SH THEMES
 Without
 .BR \-\-themes ,
@@ -379,11 +472,35 @@ captured in the ownership store, so
 undoes them.
 .SH ENVIRONMENT
 .TP
+.B RISO_CATALOG
+Catalog index for every command that reads the catalog, when
+.B \-\-catalog
+is not given.
+.TP
 .B RISO_THEMES
 Colon-separated list of extra theme directories. This is how a distribution or
 a session points
 .B riso
 at the themes it ships.
+.TP
+.B RISO_CAROUSEL_APPLY
+A shell command the pickers run on a theme pick instead of
+.BR "riso theme set" ,
+with the pick appended as one argument: how a machine's own wrapper carries
+a theme to the shells it runs. Options given to the picker need riso's own
+command, so with any of them the wrapper is not used.
+.TP
+.B RISO_CAROUSEL_APPLY_BG
+The same for a wallpaper pick, instead of
+.BR "riso backgrounds set" .
+.TP
+.B RISO_DECLARATIVE
+.B 1
+declares a system whose configuration is managed declaratively, so
+.B config wire
+only shows the lines to add, and
+.B 0
+declares one that is not. Unset, NixOS is detected.
 .TP
 .B OMARCHY_PACKAGED_THEMES_PATH
 Where Omarchy's packages install theme backgrounds, read on an Omarchy

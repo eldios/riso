@@ -3,14 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-use riso_core::background;
+use riso_core::background::{self, Mode, Redraw};
 use riso_core::desktop::Desktop;
 use riso_core::reload::ProcessExecutor;
 
 use crate::cli::BgAction;
+use crate::data;
 use crate::output::{emit, OutputFormat};
 use crate::paths::{omarchy_shell_config, painter, state_or_default};
-use crate::{data, gui, tui};
 
 pub(crate) fn run(action: BgAction, output: OutputFormat) -> Result<(), String> {
     match action {
@@ -22,7 +22,11 @@ pub(crate) fn run(action: BgAction, output: OutputFormat) -> Result<(), String> 
             no_reload,
         } => set(image, gui, tui, state, no_reload, output),
         BgAction::Next { state, no_reload } => next(state, no_reload, output),
-        BgAction::Mode { mode, state } => set_mode(mode, state, output),
+        BgAction::Mode {
+            mode,
+            state,
+            no_reload,
+        } => set_mode(mode, state, no_reload, output),
         BgAction::Get { state } => get(state, output),
     }
 }
@@ -35,11 +39,18 @@ fn set(
     no_reload: bool,
     output: OutputFormat,
 ) -> Result<(), String> {
-    if gui {
-        return gui::run(data::What::Backgrounds, data::Purpose::Apply);
-    }
-    if tui {
-        return tui::run(data::What::Backgrounds, data::Purpose::Apply, state);
+    if gui || tui {
+        let mut options = Vec::new();
+        data::push_option(&mut options, "--state", state.clone());
+        if no_reload {
+            options.push("--no-reload".into());
+        }
+        let forward = data::Forward {
+            state,
+            options,
+            ..data::Forward::default()
+        };
+        return data::pick(gui, data::What::Backgrounds, data::Purpose::Apply, &forward);
     }
     let Some(image) = image else {
         return Err("an image is needed, or --gui/--tui to pick one".to_owned());
@@ -75,23 +86,57 @@ fn canonical(path: PathBuf) -> PathBuf {
 fn set_mode(
     mode: Option<String>,
     state: Option<PathBuf>,
+    no_reload: bool,
     output: OutputFormat,
 ) -> Result<(), String> {
     let state = state_or_default(state)?;
-    let path = state.join("current/background.mode");
-    let mode = match mode {
-        Some(mode) => {
-            riso_core::atomic::write_atomic(&path, &format!("{mode}\n"))
-                .map_err(|e| e.to_string())?;
-            if !emit(output, &serde_json::json!({ "mode": mode }))? {
-                println!("mode {mode}");
-            }
-            return Ok(());
+    let Some(name) = mode else {
+        let mode = background::mode(&state).map_err(|e| e.to_string())?;
+        if !emit(output, &serde_json::json!({ "mode": mode.name() }))? {
+            println!("{}", mode.name());
         }
-        None => read_mode(&state),
+        return Ok(());
     };
-    if !emit(output, &serde_json::json!({ "mode": mode }))? {
-        println!("{mode}");
+    let mode = Mode::from_name(&name).ok_or_else(|| format!("unknown mode '{name}'"))?;
+    if no_reload {
+        background::change_mode(&state, mode, None).map_err(|e| e.to_string())?;
+        return report_mode(mode, output);
+    }
+    let desktop = Desktop::detect();
+    if !desktop.draws_in(mode) {
+        eprintln!(
+            "riso: {} draws its wallpaper in fill only; {} reaches background-command and Noctalia",
+            desktop.name(),
+            mode.name()
+        );
+    }
+    // The wallpaper on show is drawn again, so the new mode is seen now
+    // rather than at the next change.
+    let image = background::current(&state.join("current/background"));
+    let painter = painter();
+    let to = Redraw {
+        desktop,
+        exec: &ProcessExecutor,
+        painter: painter.as_ref().zip(image.as_deref()),
+    };
+    let redrawn = background::change_mode(&state, mode, Some(to)).map_err(|e| e.to_string())?;
+    report_mode(mode, output)?;
+    let failures: Vec<String> = [
+        redrawn.mode_error.map(|e| e.to_string()),
+        redrawn.painter_error.map(|e| e.to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    match failures.as_slice() {
+        [] => Ok(()),
+        errors => Err(errors.join("; ")),
+    }
+}
+
+fn report_mode(mode: Mode, output: OutputFormat) -> Result<(), String> {
+    if !emit(output, &serde_json::json!({ "mode": mode.name() }))? {
+        println!("mode {}", mode.name());
     }
     Ok(())
 }
@@ -99,26 +144,18 @@ fn set_mode(
 fn get(state: Option<PathBuf>, output: OutputFormat) -> Result<(), String> {
     let state = state_or_default(state)?;
     let image = background::current(&state.join("current/background"));
-    let mode = read_mode(&state);
-    if !emit(output, &serde_json::json!({ "image": image, "mode": mode }))? {
+    let mode = background::mode(&state).map_err(|e| e.to_string())?;
+    if !emit(
+        output,
+        &serde_json::json!({ "image": image, "mode": mode.name() }),
+    )? {
         match &image {
             Some(path) => println!("{}", path.display()),
             None => println!("none"),
         }
-        println!("mode {mode}");
+        println!("mode {}", mode.name());
     }
     Ok(())
-}
-
-/// The scaling mode on record, `fill` when nothing was ever chosen.
-fn read_mode(state: &Path) -> String {
-    let mode = std::fs::read_to_string(state.join("current/background.mode")).unwrap_or_default();
-    let mode = mode.trim();
-    if mode.is_empty() {
-        "fill".to_owned()
-    } else {
-        mode.to_owned()
-    }
 }
 
 /// Point the current-background link at `image` and tell whatever draws
@@ -145,14 +182,19 @@ pub(crate) fn set_background(
     // failure is reported.
     let mut failures = Vec::new();
     if !no_reload {
-        let desktop = Desktop::detect().set_background(
-            &ProcessExecutor,
-            &image,
-            omarchy_shell_config().as_deref(),
-        );
-        let painted = painter().map(|painter| painter.paint(&ProcessExecutor, &image));
-        failures.extend(desktop.err());
-        failures.extend(painted.and_then(Result::err));
+        let desktop = Desktop::detect();
+        let shown =
+            desktop.set_background(&ProcessExecutor, &image, omarchy_shell_config().as_deref());
+        failures.extend(shown.err().map(|e| e.to_string()));
+        let painter = painter();
+        let to = Redraw {
+            desktop,
+            exec: &ProcessExecutor,
+            painter: painter.as_ref().map(|painter| (painter, image.as_path())),
+        };
+        let redrawn = background::redraw(state, &to);
+        failures.extend(redrawn.mode_error.map(|e| e.to_string()));
+        failures.extend(redrawn.painter_error.map(|e| e.to_string()));
     }
     if !emit(output, &serde_json::json!({ "background": image }))? {
         println!("background {}", image.display());

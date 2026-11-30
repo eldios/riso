@@ -36,6 +36,14 @@ pub trait Executor {
     /// Unlike `run`, a non-zero exit is an error here: a caller asking for
     /// output cannot do anything useful with a failed command's empty string.
     fn capture(&self, program: &str, args: &[String]) -> Result<String, ReloadError>;
+
+    /// Run `program` like `capture`, keeping its output as raw bytes.
+    ///
+    /// For output that names files: a path need not be UTF-8, and a lossy
+    /// conversion would name a different file.
+    fn capture_bytes(&self, program: &str, args: &[String]) -> Result<Vec<u8>, ReloadError> {
+        self.capture(program, args).map(String::into_bytes)
+    }
 }
 
 pub struct ProcessExecutor;
@@ -66,18 +74,29 @@ impl Executor for ProcessExecutor {
     }
 
     fn capture(&self, program: &str, args: &[String]) -> Result<String, ReloadError> {
+        self.capture_bytes(program, args)
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
+    }
+
+    fn capture_bytes(&self, program: &str, args: &[String]) -> Result<Vec<u8>, ReloadError> {
         let output = Command::new(program)
             .args(args)
             .output()
             .map_err(|e| ReloadError::Spawn(program.to_owned(), e))?;
 
         if !output.status.success() {
+            // Some programs answer a refused request on stdout alone.
+            let said = if output.stderr.iter().all(u8::is_ascii_whitespace) {
+                &output.stdout
+            } else {
+                &output.stderr
+            };
             return Err(ReloadError::Failed(
                 program.to_owned(),
-                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                String::from_utf8_lossy(said).trim().to_owned(),
             ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(output.stdout)
     }
 }
 

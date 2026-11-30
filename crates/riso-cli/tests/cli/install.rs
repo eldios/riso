@@ -160,6 +160,15 @@ fn update_refuses_a_revision_that_adds_one_and_keeps_the_old_one() {
                 .exists(),
             "{file}: the refused revision was kept"
         );
+        let leftovers: Vec<_> = std::fs::read_dir(sb.home().join(".config/riso/themes"))
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "{file}: staging left behind: {leftovers:?}"
+        );
     }
 }
 
@@ -265,4 +274,71 @@ fn update_rechecks_an_installed_theme_even_when_its_origin_is_gone() {
     let needs = row["needs_trust"].to_string();
     assert!(needs.contains("hyprlock.conf"), "{row}");
     assert_eq!(std::fs::read_to_string(&installed).expect("read"), before);
+}
+
+/// A clone in the user themes left the way a pinned install leaves it,
+/// with a newer commit waiting at its origin. Returns the clone and the
+/// pinned commit.
+fn pinned_clone(sb: &Sandbox) -> (std::path::PathBuf, String) {
+    let origin = sb.git_theme_repo("pinned");
+    let themes = sb.home().join(".config/riso/themes");
+    std::fs::create_dir_all(&themes).expect("mkdir");
+    let clone = themes.join("pinned");
+    let status = std::process::Command::new("git")
+        .args(["clone", "--quiet"])
+        .arg(&origin)
+        .arg(&clone)
+        .status()
+        .expect("git");
+    assert!(status.success());
+    let pinned = head(&clone);
+    sb.git(&clone, &["checkout", "--quiet", "--detach"]);
+    std::fs::write(origin.join("README.md"), "newer\n").expect("write");
+    sb.git(&origin, &["add", "."]);
+    sb.git(&origin, &["commit", "-q", "-m", "newer"]);
+    (clone, pinned)
+}
+
+fn head(clone: &std::path::Path) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(clone)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("git");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[test]
+fn a_pinned_theme_stays_put_without_a_catalog_entry_for_it() {
+    for reachable in [false, true] {
+        let sb = Sandbox::new();
+        sb.real_bin("git");
+        sb.real_bin("curl");
+        let (clone, pinned) = pinned_clone(&sb);
+        let catalog = if reachable {
+            let index = sb.write(
+                "mirror/index.json",
+                r#"{"themes":[{"name":"other","repo":"https://example.invalid/o.git"}]}"#,
+            );
+            format!("file://{}", index.display())
+        } else {
+            "file:///nonexistent/index.json".to_owned()
+        };
+
+        let run = sb.riso(&["theme", "update", "pinned", "--catalog", &catalog]);
+
+        assert!(!run.status.success(), "stdout: {}", out(&run));
+        assert_eq!(
+            head(&clone),
+            pinned,
+            "reachable={reachable}: the pin was dropped for the origin's tip"
+        );
+        assert!(
+            format!("{}{}", out(&run), err(&run)).contains("pinned"),
+            "stdout: {} stderr: {}",
+            out(&run),
+            err(&run)
+        );
+    }
 }

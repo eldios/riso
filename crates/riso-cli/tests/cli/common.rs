@@ -74,11 +74,16 @@ impl Sandbox {
 
     /// A fake executable that appends its arguments to calls-<name>.log.
     pub fn logging_bin(&self, name: &str) {
+        self.logging_bin_then(name, "");
+    }
+
+    /// Like `logging_bin`, then runs `rest` as the rest of the script.
+    pub fn logging_bin_then(&self, name: &str, rest: &str) {
         use std::os::unix::fs::PermissionsExt;
         let path = self.home().join("bin").join(name);
         std::fs::write(
             &path,
-            format!("#!/bin/sh\necho \"$@\" >> \"$HOME/calls-{name}.log\"\n"),
+            format!("#!/bin/sh\necho \"$@\" >> \"$HOME/calls-{name}.log\"\n{rest}"),
         )
         .expect("write");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -86,6 +91,33 @@ impl Sandbox {
 
     pub fn calls(&self, name: &str) -> String {
         std::fs::read_to_string(self.home().join(format!("calls-{name}.log"))).unwrap_or_default()
+    }
+
+    /// A quickshell that does what the carousel does with its hooks: list,
+    /// read the current marker, and run the apply command on the first row.
+    pub fn fake_carousel(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        self.real_bin("sh");
+        let path = self.home().join("bin/quickshell");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$RISO_CAROUSEL_LIST\" \"$RISO_CAROUSEL_CURRENT\" \"$RISO_CAROUSEL_APPLY\" > \"$HOME/hooks\"\n\
+             row=$(sh -c \"$RISO_CAROUSEL_LIST\" | { IFS= read -r line; printf '%s' \"$line\"; })\n\
+             sh -c \"$RISO_CAROUSEL_CURRENT\" > \"$HOME/current\"\n\
+             exec sh -c \"$RISO_CAROUSEL_APPLY \\\"\\$1\\\"\" riso-carousel \"${row##*\t}\"\n",
+        )
+        .expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    /// The three hooks the last carousel run was handed: list, current, apply.
+    pub fn carousel_hooks(&self) -> Vec<String> {
+        std::fs::read_to_string(self.home().join("hooks"))
+            .expect("hooks")
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Link a host binary into the sandbox PATH; the test process's own
@@ -136,6 +168,15 @@ impl Sandbox {
 
     pub fn riso(&self, args: &[&str]) -> Output {
         self.command().args(args).output().expect("run riso")
+    }
+
+    /// Same run from inside `dir`, for what a command may write there.
+    pub fn riso_in(&self, dir: &std::path::Path, args: &[&str]) -> Output {
+        self.command()
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("run riso")
     }
 
     /// Same run with one extra environment variable.

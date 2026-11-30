@@ -8,13 +8,14 @@ use riso_core::desktop::Desktop;
 use riso_core::reload::ProcessExecutor;
 use riso_core::validate;
 
+use crate::check;
 use crate::cli::ThemeAction;
+use crate::data;
 use crate::output::{emit, report_warnings, OutputFormat};
 use crate::paths::{
     home_dir, omarchy_path, omarchy_shell_config, painter, state_or_default, user_plugin_dir,
     user_theme_dir,
 };
-use crate::{data, gui, tui};
 
 pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), String> {
     match action {
@@ -30,12 +31,6 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
             desktop,
             plugin_dirs,
         } => {
-            if let Some(picked) = pick(gui, tui, data::What::Themes, data::Purpose::Apply, &state) {
-                return picked;
-            }
-            let Some(name) = name else {
-                return Err("a theme name is needed, or --gui/--tui to pick one".to_owned());
-            };
             let options = SetOptions {
                 theme_dirs,
                 template_dirs,
@@ -45,6 +40,13 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
                 desktop,
                 plugin_dirs,
             };
+            if gui || tui {
+                let forward = options.forward();
+                return data::pick(gui, data::What::Themes, data::Purpose::Apply, &forward);
+            }
+            let Some(name) = name else {
+                return Err("a theme name is needed, or --gui/--tui to pick one".to_owned());
+            };
             set(&build_request(name, options)?, output)
         }
         ThemeAction::Get { state } => get(state, output),
@@ -53,8 +55,12 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
             gui,
             tui,
         } => {
-            if let Some(picked) = pick(gui, tui, data::What::Themes, data::Purpose::Browse, &None) {
-                return picked;
+            if gui || tui {
+                let forward = data::Forward {
+                    theme_dirs,
+                    ..data::Forward::default()
+                };
+                return data::pick(gui, data::What::Themes, data::Purpose::Browse, &forward);
             }
             list(theme_dirs, output)
         }
@@ -66,17 +72,33 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
             catalog,
             name,
             trust,
+            from_catalog,
         } => {
-            let what = data::What::Catalog(catalog.url.clone());
-            if let Some(picked) = pick(gui, tui, what, data::Purpose::Install, &None) {
-                return picked;
+            if gui || tui {
+                let mut options = Vec::new();
+                data::push_option(&mut options, "--into", into);
+                data::push_option(&mut options, "--name", name);
+                if trust {
+                    options.push("--trust".into());
+                }
+                let forward = data::Forward {
+                    options,
+                    ..data::Forward::default()
+                };
+                let what = data::What::Catalog(catalog.url);
+                return data::pick(gui, what, data::Purpose::Install, &forward);
             }
             let Some(source) = source else {
                 return Err(
                     "a theme name or git URL is needed, or --gui/--tui to browse".to_owned(),
                 );
             };
-            install(&source, into, &catalog.url, name, trust, output)
+            let source = if from_catalog {
+                Source::Catalog(&source)
+            } else {
+                Source::parse(&source)
+            };
+            install(source, into, &catalog.url, name, trust, output)
         }
         ThemeAction::Update {
             name,
@@ -88,23 +110,6 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
         ThemeAction::Validate { path, warn_only } => run_validate(&path, warn_only, output),
         ThemeAction::Remove { name, into } => remove(&name, into, output),
     }
-}
-
-/// The picker, when a flag asked for one instead of a name.
-fn pick(
-    gui: bool,
-    tui: bool,
-    what: data::What,
-    purpose: data::Purpose,
-    state: &Option<PathBuf>,
-) -> Option<Result<(), String>> {
-    if gui {
-        return Some(gui::run(what, purpose));
-    }
-    if tui {
-        return Some(tui::run(what, purpose, state.clone()));
-    }
-    None
 }
 
 /// Restore the built-in theme, reporting rather than failing: it is a
@@ -174,12 +179,38 @@ struct SetOptions {
     plugin_dirs: Vec<PathBuf>,
 }
 
+impl SetOptions {
+    /// The same flags for the `theme set` a picker runs on its pick.
+    fn forward(self) -> data::Forward {
+        let mut options = Vec::new();
+        data::push_option(&mut options, "--themes", self.theme_dirs.clone());
+        data::push_option(&mut options, "--templates", self.template_dirs);
+        data::push_option(&mut options, "--state", self.state.clone());
+        data::push_option(&mut options, "--desktop", self.desktop);
+        data::push_option(&mut options, "--plugins", self.plugin_dirs);
+        for (flag, set) in [
+            ("--no-reload", self.no_reload),
+            ("--no-builtin", self.no_builtin),
+        ] {
+            if set {
+                options.push(flag.into());
+            }
+        }
+        data::Forward {
+            state: self.state,
+            theme_dirs: self.theme_dirs,
+            options,
+        }
+    }
+}
+
 fn build_request(name: String, options: SetOptions) -> Result<Request, String> {
+    let state_dir = state_or_default(options.state)?;
     Ok(Request {
         name,
         theme_dirs: theme_dirs_for_set(options.theme_dirs),
         template_dirs: template_dirs_for_set(options.template_dirs),
-        state_dir: state_or_default(options.state)?,
+        state_dir,
         background_dirs: Vec::new(),
         hooks: Vec::new(),
         parts: Parts::default(),
@@ -200,7 +231,26 @@ fn build_request(name: String, options: SetOptions) -> Result<Request, String> {
 fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
     let applied = apply(request, &ProcessExecutor).map_err(|e| e.to_string())?;
     report_warnings(&applied.warnings);
+    for (config, fragment) in check::unproduced_fragments(&check::config_home(), &applied.target) {
+        eprintln!(
+            "riso: {} includes {}, which no theme file or template produced",
+            config.display(),
+            fragment.display()
+        );
+    }
     let desktop = request.desktop.name();
+    let plugins: Vec<_> = applied
+        .plugins
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id,
+                "written": p.written,
+                "skipped": p.skipped,
+                "failed": p.failed,
+            })
+        })
+        .collect();
     let summary = serde_json::json!({
         "theme": applied.name,
         "target": applied.target,
@@ -208,6 +258,7 @@ fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
         "kept": applied.report.kept().count(),
         "desktop": desktop,
         "background": applied.background,
+        "plugins": plugins,
     });
     if !emit(output, &summary)? {
         println!(
@@ -220,22 +271,39 @@ fn set(request: &Request, output: OutputFormat) -> Result<(), String> {
         if let Some(background) = &applied.background {
             println!("background {}", background.display());
         }
-    }
-    for plugin in &applied.plugins {
-        match &plugin.skipped {
-            Some(reason) => eprintln!("riso: skipped plugin {}: {reason}", plugin.id),
-            None => println!(
+        for plugin in applied.plugins.iter().filter(|p| p.skipped.is_none()) {
+            println!(
                 "plugin {} wrote {} file(s)",
                 plugin.id,
                 plugin.written.len()
-            ),
+            );
         }
     }
-    // The theme is in place; the configured command failing is still a
-    // failure the exit status has to carry.
-    match applied.painter_error {
-        Some(error) => Err(error.to_string()),
-        None => Ok(()),
+    for plugin in &applied.plugins {
+        if let Some(reason) = &plugin.skipped {
+            eprintln!("riso: skipped plugin {}: {reason}", plugin.id);
+        }
+        if let Some(reason) = &plugin.failed {
+            eprintln!(
+                "riso: plugin {} stopped after writing {} file(s): {reason}",
+                plugin.id,
+                plugin.written.len()
+            );
+        }
+    }
+    // The theme is in place; the desktop or the configured command failing
+    // is still a failure the exit status has to carry.
+    let failures: Vec<String> = [
+        applied.reload_error.map(|e| e.to_string()),
+        applied.painter_error.map(|e| e.to_string()),
+        applied.mode_error.map(|e| e.to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    match failures.as_slice() {
+        [] => Ok(()),
+        errors => Err(errors.join("; ")),
     }
 }
 
@@ -296,26 +364,46 @@ fn list(theme_dirs: Vec<PathBuf>, output: OutputFormat) -> Result<(), String> {
     Ok(())
 }
 
-/// A git URL is taken as is; anything else is looked up in the catalog.
-fn resolve_source(source: &str, index_url: &str) -> Result<(String, Option<String>), String> {
-    if source.contains("://") || source.contains('@') {
-        return Ok((source.to_owned(), None));
+/// What `theme install` was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source<'a> {
+    /// A git URL, cloned as is.
+    Git(&'a str),
+    /// A name looked up in the catalog.
+    Catalog(&'a str),
+}
+
+impl<'a> Source<'a> {
+    /// A git URL is taken as is; anything else is a catalog name.
+    fn parse(source: &'a str) -> Self {
+        if source.contains("://") || source.contains('@') {
+            Source::Git(source)
+        } else {
+            Source::Catalog(source)
+        }
     }
+}
+
+/// The repository and pinned revision a source stands for.
+fn resolve_source(source: Source, index_url: &str) -> Result<(String, Option<String>), String> {
+    let name = match source {
+        Source::Git(url) => return Ok((url.to_owned(), None)),
+        Source::Catalog(name) => name,
+    };
     let index = catalog::fetch_index(&ProcessExecutor, index_url).map_err(|e| e.to_string())?;
     let entry = index
-        .find(source)
-        .ok_or_else(|| format!("no theme named '{source}' in the catalog"))?;
+        .find(name)
+        .ok_or_else(|| format!("no theme named '{name}' in the catalog"))?;
     if let Some(reason) = &entry.yanked {
-        return Err(format!(
-            "'{source}' was withdrawn from the catalog: {reason}"
-        ));
+        return Err(format!("'{name}' was withdrawn from the catalog: {reason}"));
     }
+    entry.check().map_err(|e| e.to_string())?;
     Ok((entry.repo.clone(), entry.rev.clone()))
 }
 
 /// Fatal findings, each reported, in a theme that just arrived.
 fn fatal_findings(path: &Path, name: &str, quiet: bool) -> Result<usize, String> {
-    let findings = validate::validate(path, &Default::default()).map_err(|e| e.to_string())?;
+    let findings = validate::validate(path).map_err(|e| e.to_string())?;
     let fatal: Vec<_> = findings.iter().filter(|f| f.is_fatal()).collect();
     if !quiet {
         for finding in &fatal {
@@ -326,7 +414,7 @@ fn fatal_findings(path: &Path, name: &str, quiet: bool) -> Result<usize, String>
 }
 
 fn install(
-    source: &str,
+    source: Source,
     into: Option<PathBuf>,
     index_url: &str,
     name: Option<String>,
@@ -342,28 +430,39 @@ fn install(
     if !catalog::is_safe_name(&name) {
         return Err(format!("'{name}' is not usable as a directory name"));
     }
-    let path = catalog::install_from_git(
+    let path = into.join(&name);
+    if path.exists() {
+        return Err(catalog::CatalogError::Installed(name).to_string());
+    }
+    // Cloned and judged under a hidden name, which no listing and no
+    // theme set sees, and moved into place only once it passed.
+    let staging = format!(".{name}.riso-install-{}", std::process::id());
+    let staged = catalog::install_from_git(
         &ProcessExecutor,
         &repo,
         rev.as_deref(),
-        &name,
+        &staging,
         &into,
-        "colors.toml",
+        catalog::THEME_FILES,
     )
     .map_err(|e| e.to_string())?;
+    let discard = |error: String| {
+        let _ = std::fs::remove_dir_all(&staged);
+        error
+    };
 
     // The same gate the catalog runs, because this theme may never have
     // passed through one: a clone straight from a git URL is exactly the
     // case the client-side check exists for. Only the findings that make
-    // a theme unsafe matter here; catalog policy (license, size) belongs
+    // a theme unsafe matter here; catalog policy (the licence) belongs
     // to `theme validate` and the CI that runs it.
-    let fatal = fatal_findings(&path, &name, false)?;
+    let fatal = fatal_findings(&staged, &name, false).map_err(discard)?;
     if fatal > 0 && !trust {
-        let _ = std::fs::remove_dir_all(&path);
-        return Err(format!(
+        return Err(discard(format!(
             "'{name}' is not just data: {fatal} finding(s) make it unsafe, nothing was installed; --trust installs it anyway"
-        ));
+        )));
     }
+    std::fs::rename(&staged, &path).map_err(|e| discard(format!("{}: {e}", path.display())))?;
     if fatal > 0 {
         eprintln!("riso: kept on your say-so: --trust accepted {fatal} finding(s)");
     }
@@ -441,8 +540,8 @@ fn update_targets(name: Option<&str>, into: &Path) -> Result<Vec<PathBuf>, Strin
 }
 
 /// Fetch one theme and, when it moved, hold it to the same gate an
-/// install passes: an update that turns a theme into a program goes back
-/// to the revision that was trusted.
+/// install passes: an update that turns a theme into a program is never
+/// checked out.
 fn update_one(
     path: &Path,
     theme: &str,
@@ -474,33 +573,56 @@ fn update_one(
             voice.say("already up to date");
             recheck(path, theme, "up to date", voice, tally)?
         }
-        catalog::Updated::Moved { from, to } => {
-            voice.progress(&format!("validating {}... ", short(&to)));
-            let fatal = fatal_findings(path, theme, voice.quiet)?;
-            if fatal > 0 && !trust {
-                tally.failed += 1;
-                catalog::rollback(&ProcessExecutor, path, &from).map_err(|e| e.to_string())?;
-                voice.problem(
-                    theme,
-                    &format!(
-                        "refused ({fatal} finding(s)), kept {}; --trust accepts it",
-                        short(&from)
-                    ),
-                    &format!(
-                        "update refused ({fatal} finding(s)), kept {}; --trust accepts it",
-                        short(&from)
-                    ),
-                );
-                serde_json::json!({ "theme": theme, "result": "refused" })
-            } else {
-                tally.updated += 1;
-                voice.say(&format!("updated {} -> {}", short(&from), short(&to)));
-                serde_json::json!({ "theme": theme, "result": "updated", "from": from, "to": to })
-            }
-        }
+        catalog::Updated::Staged(candidate) => judge(candidate, theme, trust, voice, tally)?,
     };
     tally.report.push(result);
     Ok(())
+}
+
+/// Hold a staged revision to the gate an install passes, and move the
+/// theme to it only once it passed: until then `theme set` keeps reading
+/// the revision that was trusted.
+fn judge(
+    candidate: catalog::Candidate,
+    theme: &str,
+    trust: bool,
+    voice: &Voice,
+    tally: &mut Tally,
+) -> Result<serde_json::Value, String> {
+    let (from, to) = (candidate.from.clone(), candidate.to.clone());
+    voice.progress(&format!("validating {}... ", short(&to)));
+    // A theme the gate could not read is not one it passed.
+    let fatal = match fatal_findings(&candidate.staged, theme, voice.quiet) {
+        Ok(fatal) => fatal,
+        Err(error) => {
+            candidate.discard(&ProcessExecutor);
+            return Err(error);
+        }
+    };
+    if fatal > 0 && !trust {
+        candidate.discard(&ProcessExecutor);
+        tally.failed += 1;
+        voice.problem(
+            theme,
+            &format!(
+                "refused ({fatal} finding(s)), kept {}; --trust accepts it",
+                short(&from)
+            ),
+            &format!(
+                "update refused ({fatal} finding(s)), kept {}; --trust accepts it",
+                short(&from)
+            ),
+        );
+        return Ok(serde_json::json!({ "theme": theme, "result": "refused" }));
+    }
+    if let Err(error) = candidate.publish(&ProcessExecutor) {
+        tally.failed += 1;
+        voice.problem(theme, &format!("failed: {error}"), &error.to_string());
+        return Ok(serde_json::json!({ "theme": theme, "result": "failed" }));
+    }
+    tally.updated += 1;
+    voice.say(&format!("updated {} -> {}", short(&from), short(&to)));
+    Ok(serde_json::json!({ "theme": theme, "result": "updated", "from": from, "to": to }))
 }
 
 /// Hold a theme that did not move to today's gate, and report what only
@@ -513,7 +635,7 @@ fn recheck(
     voice: &Voice,
     tally: &mut Tally,
 ) -> Result<serde_json::Value, String> {
-    let findings = validate::validate(path, &Default::default()).map_err(|e| e.to_string())?;
+    let findings = validate::validate(path).map_err(|e| e.to_string())?;
     let fatal: Vec<String> = findings
         .iter()
         .filter(|f| f.is_fatal())
@@ -573,12 +695,41 @@ fn update(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let rev = index
-            .as_ref()
-            .and_then(|i| i.find(&theme))
-            .and_then(|e| e.rev.clone());
         voice.progress(&format!("[{}/{total}] {theme}: fetching... ", i + 1));
-        update_one(path, &theme, rev.as_deref(), trust, &voice, &mut tally)?;
+        // A pinned install sits on a commit; without a catalog entry there
+        // is no telling whether that pin still holds, and the origin's tip
+        // is not an answer.
+        let entry = index.as_ref().and_then(|i| i.find(&theme));
+        if entry.is_none()
+            && path.join(".git").exists()
+            && catalog::is_detached(&ProcessExecutor, path)
+        {
+            tally.failed += 1;
+            let why = if index.is_none() {
+                "pinned by the catalog, which could not be reached; kept as is"
+            } else {
+                "pinned, and the catalog has no entry by this name; kept as is"
+            };
+            voice.problem(theme.as_str(), why, why);
+            tally
+                .report
+                .push(serde_json::json!({ "theme": theme, "result": "failed" }));
+            continue;
+        }
+        match entry.map(catalog::Entry::pin).transpose() {
+            Ok(rev) => update_one(path, &theme, rev.flatten(), trust, &voice, &mut tally)?,
+            Err(error) => {
+                tally.failed += 1;
+                voice.problem(
+                    theme.as_str(),
+                    &format!("failed: {error}"),
+                    &error.to_string(),
+                );
+                tally
+                    .report
+                    .push(serde_json::json!({ "theme": theme, "result": "failed" }));
+            }
+        }
     }
 
     voice.say(&format!(
@@ -601,7 +752,7 @@ fn update(
 }
 
 fn run_validate(path: &Path, warn_only: bool, output: OutputFormat) -> Result<(), String> {
-    let findings = validate::validate(path, &Default::default()).map_err(|e| e.to_string())?;
+    let findings = validate::validate(path).map_err(|e| e.to_string())?;
     let fatal = findings.iter().filter(|f| f.is_fatal()).count();
     let report = serde_json::json!({
         "path": path,

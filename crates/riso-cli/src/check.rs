@@ -40,6 +40,8 @@ pub(crate) struct Wiring {
     pub(crate) conflict: Option<&'static str>,
     /// Comment syntax for the marker line, prefix and suffix.
     pub(crate) comment: (&'static str, &'static str),
+    /// Whether a missing config may be created holding the include alone.
+    pub(crate) create: bool,
 }
 
 /// `{}` marks where the fragment's absolute path lands.
@@ -54,6 +56,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: Some("[general]"),
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "kitty",
@@ -65,6 +68,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: None,
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "ghostty",
@@ -76,6 +80,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: None,
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "foot",
@@ -87,6 +92,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: Some("[main]"),
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "mako",
@@ -98,6 +104,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: true,
         conflict: None,
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "waybar",
@@ -109,17 +116,23 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: true,
         conflict: None,
         comment: ("/* ", " */"),
+        create: true,
     },
+    // Hyprland 0.55+ reads hyprland.lua instead of hyprland.conf when it
+    // exists, and riso renders only the Lua fragment, so only a Lua config
+    // is wired. A missing one is not created: holding riso's line alone,
+    // it would replace the user's whole hyprlang config.
     Wiring {
         app: "hyprland",
         binary: "Hyprland",
-        config: "hypr/hyprland.conf",
-        fragment: "hyprland.conf",
-        include: "source = {}",
+        config: "hypr/hyprland.lua",
+        fragment: "hyprland.lua",
+        include: "local ok, err = pcall(dofile, \"{}\")\nif err then print(err) end",
         link: false,
         prepend: false,
         conflict: None,
-        comment: ("# ", ""),
+        comment: ("-- ", ""),
+        create: false,
     },
     Wiring {
         app: "hyprlock",
@@ -131,6 +144,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: None,
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "btop",
@@ -142,6 +156,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: Some("color_theme"),
         comment: ("# ", ""),
+        create: true,
     },
     // Noctalia reads custom palettes from its own directory: the wiring
     // is a symlink to the fragment, and riso's apply hook makes the
@@ -156,31 +171,9 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: None,
         comment: ("", ""),
+        create: true,
     },
 ];
-
-/// Hyprland 0.55+ loads hyprland.lua over hyprland.conf when it exists,
-/// and lua cannot source hyprlang: the wiring shifts to the lua fragment,
-/// guarded so a missing fragment never aborts the whole config.
-pub(crate) static HYPRLAND_LUA: Wiring = Wiring {
-    app: "hyprland",
-    binary: "Hyprland",
-    config: "hypr/hyprland.lua",
-    fragment: "hyprland.lua",
-    include: "local ok, err = pcall(dofile, \"{}\")\nif err then print(err) end",
-    link: false,
-    prepend: false,
-    conflict: None,
-    comment: ("-- ", ""),
-};
-
-/// The wiring the session will actually read.
-pub(crate) fn effective(wiring: &'static Wiring) -> &'static Wiring {
-    if wiring.app == "hyprland" && config_home().join(HYPRLAND_LUA.config).is_file() {
-        return &HYPRLAND_LUA;
-    }
-    wiring
-}
 
 pub(crate) fn on_path(binary: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
@@ -221,10 +214,51 @@ fn tool(name: &str, required: bool, purpose: &str, remedy: &str) -> Check {
 
 /// Whether `config` already reads riso's tree, by the one thing every
 /// include spelling shares: the path it points at.
-pub(crate) fn includes_riso(config: &Path) -> bool {
+/// Whether `config` has a line in effect that reads riso's copy of the
+/// wiring's fragment. A commented-out line, an old path left in a note,
+/// reads nothing.
+pub(crate) fn includes_riso(config: &Path, wiring: &Wiring) -> bool {
+    has_live_line(config, wiring, |line| {
+        line.contains("/riso/") && line.contains(wiring.fragment)
+    })
+}
+
+/// Whether `config` has a line that is not commented out and `matches`.
+fn has_live_line(config: &Path, wiring: &Wiring, matches: impl Fn(&str) -> bool) -> bool {
+    let comment = wiring.comment.0.trim();
     std::fs::read_to_string(config)
-        .map(|text| text.contains("/riso/"))
+        .map(|text| {
+            text.lines().any(|line| {
+                let line = line.trim_start();
+                (comment.is_empty() || !line.starts_with(comment)) && matches(line)
+            })
+        })
         .unwrap_or(false)
+}
+
+/// Configs under `config_home` wired to a fragment in `current` that is not
+/// there, as (config, fragment) pairs: the application reads nothing from
+/// riso until a theme file or a template produces it.
+pub(crate) fn unproduced_fragments(config_home: &Path, current: &Path) -> Vec<(PathBuf, PathBuf)> {
+    WIRINGS
+        .iter()
+        .filter_map(|wiring| {
+            let config = config_home.join(wiring.config);
+            let fragment = current.join(wiring.fragment);
+            if std::fs::symlink_metadata(&fragment).is_ok() {
+                return None;
+            }
+            let wired = if wiring.link {
+                std::fs::read_link(&config).is_ok_and(|target| target == fragment)
+            } else {
+                // Reading a FIFO or a device could block `theme set` forever.
+                let needle = fragment.to_string_lossy();
+                config.is_file()
+                    && has_live_line(&config, wiring, |line| line.contains(needle.as_ref()))
+            };
+            wired.then_some((config, fragment))
+        })
+        .collect()
 }
 
 /// One check, picked by name: a tool, a section, or an application,
@@ -409,8 +443,25 @@ fn rendered_check(current: &Path) -> Check {
 }
 
 fn catalog_check(catalog_url: &str) -> Check {
+    if let Err(e) = riso_core::catalog::check_index_url(catalog_url) {
+        return Check {
+            section: "environment".to_owned(),
+            name: "catalog".to_owned(),
+            required: false,
+            ok: false,
+            detail: catalog_url.to_owned(),
+            hint: e.to_string(),
+        };
+    }
     let ok = std::process::Command::new("curl")
-        .args(["-fsI", "--max-time", "10", catalog_url])
+        .args([
+            riso_core::catalog::CURL_NO_CURLRC,
+            "-fsI",
+            "--max-time",
+            "10",
+            "--url",
+            catalog_url,
+        ])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
@@ -485,7 +536,6 @@ pub fn run(
 /// One application's wiring verdict: config present, fragment included,
 /// and the exact line to add when it is not.
 fn wire(wiring: &'static Wiring, current: &Path) -> Check {
-    let wiring = effective(wiring);
     let config = config_home().join(wiring.config);
     let fragment = current.join(wiring.fragment);
     let line = wiring
@@ -517,20 +567,36 @@ fn wire(wiring: &'static Wiring, current: &Path) -> Check {
         };
     }
 
-    let (ok, detail, hint) = if !config.is_file() {
-        (
+    let kind = config_kind(&config);
+    let (ok, detail, hint) = match kind {
+        ConfigKind::Absent if !wiring.create => (
+            false,
+            missing_config(wiring, &config),
+            uncreated_hint(wiring),
+        ),
+        ConfigKind::Absent => (
             false,
             format!("{} does not exist", config.display()),
             format!("please create it and add:\n    {line}"),
-        )
-    } else if includes_riso(&config) {
-        (true, config.display().to_string(), String::new())
-    } else {
-        (
+        ),
+        ConfigKind::Other => (
+            false,
+            format!("{} is not a regular file", config.display()),
+            String::new(),
+        ),
+        _ if config.is_file() && includes_riso(&config, wiring) => {
+            (true, config.display().to_string(), String::new())
+        }
+        ConfigKind::Symlink => (
+            false,
+            format!("{} is a symlink, managed elsewhere", config.display()),
+            format!("please add to its source:\n    {line}"),
+        ),
+        ConfigKind::File => (
             false,
             format!("{} does not read riso's fragment", config.display()),
             format!("please add to it:\n    {line}"),
-        )
+        ),
     };
     Check {
         section: "applications".to_owned(),
@@ -540,6 +606,48 @@ fn wire(wiring: &'static Wiring, current: &Path) -> Check {
         detail,
         hint,
     }
+}
+
+/// What sits at a config path, seen without reading it or following a
+/// link: reading a FIFO would block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigKind {
+    Absent,
+    File,
+    Symlink,
+    /// A directory, FIFO, socket or device.
+    Other,
+}
+
+pub(crate) fn config_kind(path: &Path) -> ConfigKind {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ConfigKind::Absent,
+        Err(_) => ConfigKind::Other,
+        Ok(meta) if meta.file_type().is_symlink() => ConfigKind::Symlink,
+        Ok(meta) if meta.is_file() => ConfigKind::File,
+        Ok(_) => ConfigKind::Other,
+    }
+}
+
+/// Why a config riso does not create is missing, naming a hyprlang
+/// Hyprland config riso leaves alone.
+pub(crate) fn missing_config(wiring: &Wiring, config: &Path) -> String {
+    let hyprlang = config.with_extension("conf");
+    if wiring.app == "hyprland" && hyprlang.is_file() {
+        return format!(
+            "{} is hyprlang; riso themes Hyprland 0.55+ through {}, which does not exist",
+            hyprlang.display(),
+            config.display()
+        );
+    }
+    format!("{} does not exist", config.display())
+}
+
+fn uncreated_hint(wiring: &Wiring) -> String {
+    format!(
+        "riso does not create it; once it exists, riso config wire {} adds its line",
+        wiring.app
+    )
 }
 
 /// The human rendering: a bold green V or red X per line, hints indented
@@ -569,5 +677,74 @@ pub fn print(checks: &[Check]) {
                 println!("  {dim}{line}{reset}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_live_wiring_to_a_missing_fragment_is_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (home, current) = (dir.path().join("config"), dir.path().join("current"));
+        std::fs::create_dir_all(home.join("hypr")).expect("mkdir");
+        std::fs::create_dir_all(home.join("kitty")).expect("mkdir");
+        std::fs::create_dir_all(home.join("noctalia/palettes")).expect("mkdir");
+        std::fs::create_dir_all(&current).expect("mkdir");
+        let at = |name: &str| current.join(name).display().to_string();
+        std::fs::write(
+            home.join("hypr/hyprlock.conf"),
+            format!("source = {}\n", at("hyprlock.conf")),
+        )
+        .expect("hyprlock");
+        // Commented out, and present: neither is reported.
+        std::fs::write(
+            home.join("kitty/kitty.conf"),
+            format!("# include {}\n", at("kitty.conf")),
+        )
+        .expect("kitty");
+        std::fs::write(current.join("noctalia.json"), "{}").expect("fragment");
+        std::os::unix::fs::symlink(
+            current.join("noctalia.json"),
+            home.join("noctalia/palettes/riso.json"),
+        )
+        .expect("link");
+
+        assert_eq!(
+            unproduced_fragments(&home, &current),
+            vec![(
+                home.join("hypr/hyprlock.conf"),
+                current.join("hyprlock.conf")
+            )]
+        );
+
+        std::fs::remove_file(current.join("noctalia.json")).expect("rm");
+        assert_eq!(unproduced_fragments(&home, &current).len(), 2);
+        // A config wired to another state directory is not this apply's.
+        assert!(unproduced_fragments(&home, &dir.path().join("elsewhere")).is_empty());
+    }
+
+    #[test]
+    fn a_config_that_is_not_a_regular_file_is_not_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (home, current) = (dir.path().join("config"), dir.path().join("current"));
+        std::fs::create_dir_all(home.join("kitty")).expect("mkdir");
+        std::fs::create_dir_all(&current).expect("mkdir");
+        let status = std::process::Command::new("mkfifo")
+            .arg(home.join("kitty/kitty.conf"))
+            .status()
+            .expect("mkfifo");
+        assert!(status.success());
+
+        // Opening a FIFO with no writer blocks, so a read would never return.
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(unproduced_fragments(&home, &current));
+        });
+        let found = result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("returns without reading the FIFO");
+        assert!(found.is_empty());
     }
 }

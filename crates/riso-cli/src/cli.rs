@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use riso_core::background::Mode;
 
 use crate::output::OutputFormat;
 use crate::paths::DEFAULT_CATALOG;
@@ -11,7 +12,12 @@ use crate::paths::DEFAULT_CATALOG;
 #[derive(Args, Clone)]
 pub(crate) struct CatalogArg {
     /// Catalog index to read themes from
-    #[arg(long = "catalog", value_name = "URL", default_value = DEFAULT_CATALOG)]
+    #[arg(
+        long = "catalog",
+        value_name = "URL",
+        env = "RISO_CATALOG",
+        default_value = DEFAULT_CATALOG
+    )]
     pub(crate) url: String,
 }
 
@@ -34,7 +40,7 @@ pub(crate) enum Command {
         action: ThemeAction,
     },
     /// Change the wallpaper: the link, and the desktop that draws it
-    #[command(name = "backgrounds", visible_alias = "b")]
+    #[command(name = "backgrounds", visible_aliases = ["b", "bg"])]
     Backgrounds {
         #[command(subcommand)]
         action: BgAction,
@@ -88,6 +94,12 @@ pub(crate) enum Command {
         current: bool,
         #[command(flatten)]
         catalog: CatalogArg,
+        /// Where the generated theme lives
+        #[arg(long, value_name = "DIR")]
+        state: Option<PathBuf>,
+        /// Theme directory to list; repeat for more
+        #[arg(long = "themes", value_name = "DIR")]
+        theme_dirs: Vec<PathBuf>,
     },
 }
 
@@ -172,13 +184,16 @@ pub(crate) enum BgAction {
         #[arg(long)]
         no_reload: bool,
     },
-    /// Set or, with no argument, print how the wallpaper is scaled
+    /// Set the scaling mode and redraw the wallpaper with it, or print it
     #[command(visible_alias = "m")]
     Mode {
-        #[arg(value_parser = ["fill", "fit", "center", "stretch", "tile"])]
+        #[arg(value_parser = Mode::NAMES)]
         mode: Option<String>,
         #[arg(long, value_name = "DIR")]
         state: Option<PathBuf>,
+        /// Record the mode without redrawing the wallpaper
+        #[arg(long)]
+        no_reload: bool,
     },
     /// Print the wallpaper in use and its mode
     #[command(visible_alias = "g")]
@@ -270,6 +285,10 @@ pub(crate) enum ThemeAction {
         /// print; accepting them is on you.
         #[arg(long)]
         trust: bool,
+        /// Take the source as a catalog name only, never as a git URL: how
+        /// the pickers hand over a pick from the index
+        #[arg(long, hide = true)]
+        from_catalog: bool,
     },
     /// Update installed themes from where they came from
     #[command(visible_alias = "u")]

@@ -127,6 +127,11 @@ pub struct Applied {
     /// How the configured `background-command` failed, if it did. The
     /// theme is in place either way; the caller decides what to report.
     pub painter_error: Option<ReloadError>,
+    /// How handing the desktop a scaling mode still pending failed, if it did.
+    pub mode_error: Option<background::ModeError>,
+    /// How telling the desktop failed, if it did. Like the painter's, it
+    /// stops nothing that does not depend on it.
+    pub reload_error: Option<ApplyError>,
 }
 
 /// Apply `request.name`, in whole or in the parts the request names.
@@ -179,12 +184,13 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
     }
 
     if !request.skip_reload {
-        notify(
+        applied.reload_error = notify(
             request.desktop,
             &target,
             request.shell_config.as_deref(),
             exec,
-        )?;
+        )
+        .err();
         // A desktop that draws its own wallpaper repaints it only when told:
         // handing over the palette retints the shell, it does not change the
         // image. Best effort, like every other consumer of the theme.
@@ -192,9 +198,17 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
             let _ = request
                 .desktop
                 .set_background(exec, image, request.shell_config.as_deref());
-            if let Some(painter) = &request.painter {
-                applied.painter_error = painter.paint(exec, image).err();
-            }
+            let to = background::Redraw {
+                desktop: request.desktop,
+                exec,
+                painter: request
+                    .painter
+                    .as_ref()
+                    .map(|painter| (painter, image.as_path())),
+            };
+            let redrawn = background::redraw(&request.state_dir, &to);
+            applied.mode_error = redrawn.mode_error;
+            applied.painter_error = redrawn.painter_error;
         }
         request.desktop.post_apply(exec, &name);
     }
@@ -230,6 +244,7 @@ fn build(
     for source in sources {
         copy_tree(source, staging)?;
     }
+    write_derived_palette(staging)?;
 
     let (palette, warnings) = load_palette(staging)?;
     let report = render_theme(
@@ -240,14 +255,33 @@ fn build(
             only: request.parts.only.clone(),
             dry_run: false,
             builtin: request.builtin_templates,
+            theme_dir: None,
         },
     )?;
 
     Ok((report, warnings))
 }
 
-/// Choose the theme's next wallpaper and point the current-background link at
-/// it. A theme with no images leaves the link untouched.
+/// Give a theme that carries its palette as `alacritty.toml` alone a
+/// `colors.toml`, since that file is what the shell and every consumer
+/// reading the applied theme from disk look for.
+fn write_derived_palette(staging: &Path) -> Result<(), ApplyError> {
+    let palette = staging.join(PALETTE_FILE);
+    if palette.exists() {
+        return Ok(());
+    }
+    let derived = std::fs::read_to_string(staging.join("alacritty.toml"))
+        .ok()
+        .and_then(|text| crate::alacritty::derive_palette(&text));
+    if let Some(derived) = derived {
+        crate::atomic::write_atomic(&palette, &derived)?;
+    }
+    Ok(())
+}
+
+/// Settle the theme's wallpaper and point the current-background link at it:
+/// the one remembered for the theme, else the one showing, else the first.
+/// A theme with no images leaves the link untouched.
 fn set_background(
     request: &Request,
     name: &str,
@@ -268,9 +302,7 @@ fn set_background(
     let link_path = current.join(BACKGROUND_LINK);
 
     // A theme the user has already picked a wallpaper for gets that one back,
-    // which is what makes a theme a look rather than a lottery. Only a theme
-    // with no choice on record cycles, so a second apply still moves through
-    // the images a theme ships with.
+    // which is what makes a theme a look rather than a lottery.
     // A video remembered from a desktop that plays them is no choice on one
     // that cannot, but it stays on record for when that desktop is back.
     let remembered = background::remembered(&request.state_dir, name);
@@ -469,6 +501,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<(), IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::background::Mode;
     use crate::reload::RecordingExecutor;
 
     fn write(path: &Path, contents: &str) {
@@ -566,6 +599,47 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_that_cannot_be_told_does_not_stop_the_rest() {
+        /// No hyprctl on the PATH: spawning it fails, everything else runs.
+        #[derive(Default)]
+        struct NoHyprctl(RecordingExecutor);
+        impl Executor for NoHyprctl {
+            fn run(&self, program: &str, args: &[String]) -> Result<(), ReloadError> {
+                if program == "hyprctl" {
+                    return Err(ReloadError::Spawn(
+                        program.to_owned(),
+                        std::io::Error::from(std::io::ErrorKind::NotFound),
+                    ));
+                }
+                self.0.run(program, args)
+            }
+            fn capture(&self, program: &str, args: &[String]) -> Result<String, ReloadError> {
+                self.0.capture(program, args)
+            }
+        }
+        let f = fixture();
+        write(&f.system.join("tokyo-night/backgrounds/1-night.png"), "png");
+        let mut request = request(&f, "tokyo-night");
+        request.desktop = Desktop::Hyprland;
+        request.painter = Some(Painter {
+            command: "viewer \"$1\"".to_owned(),
+            videos: false,
+        });
+        request.hooks = vec!["retint-editor".to_owned()];
+        let exec = NoHyprctl::default();
+
+        let applied = apply(&request, &exec).expect("the theme is in place");
+
+        assert!(applied.reload_error.is_some());
+        let calls = exec.0.calls();
+        assert!(
+            calls.iter().any(|c| c.starts_with("sh -c viewer")),
+            "{calls:?}"
+        );
+        assert_eq!(applied.hooks_run, ["retint-editor"]);
+    }
+
+    #[test]
     fn a_theme_switch_hands_over_wallpaper_and_runs_the_retint_hooks() {
         let f = fixture();
         write(&f.system.join("tokyo-night/backgrounds/1-night.png"), "png");
@@ -640,6 +714,20 @@ mod tests {
     }
 
     #[test]
+    fn a_palette_derived_from_alacritty_toml_is_written_for_the_shell() {
+        let f = fixture();
+        write(&f.system.join("legacy/alacritty.toml"), ALACRITTY);
+
+        apply(&request(&f, "legacy"), &RecordingExecutor::default()).expect("apply");
+
+        let colors = std::fs::read_to_string(f.state.join("current/theme/colors.toml"))
+            .expect("colors.toml written");
+        assert!(colors.contains("accent = \"#0000ff\""), "{colors}");
+    }
+
+    const ALACRITTY: &str = "[colors.normal]\nblack = \"#111111\"\nred = \"#ff0000\"\ngreen = \"#00ff00\"\nyellow = \"#ffff00\"\nblue = \"#0000ff\"\nmagenta = \"#ff00ff\"\ncyan = \"#00ffff\"\nwhite = \"#eeeeee\"\n";
+
+    #[test]
     fn backgrounds_from_a_tree_beneath_the_theme_join_it_and_lose_to_its_own() {
         let f = fixture();
         let packaged = f.system.with_file_name("packaged");
@@ -651,6 +739,12 @@ mod tests {
             &packaged.join("tokyo-night/backgrounds/2-dawn.png"),
             "packaged",
         );
+        for nested in ["loops", "intros"] {
+            write(
+                &packaged.join(format!("tokyo-night/backgrounds/{nested}/2-dawn.mp4")),
+                "packaged",
+            );
+        }
         write(&f.system.join("tokyo-night/backgrounds/1-night.png"), "own");
         let mut request = request(&f, "tokyo-night");
         request.theme_dirs.insert(0, packaged);
@@ -660,6 +754,8 @@ mod tests {
         let backgrounds = f.state.join("current/theme/backgrounds");
         assert_eq!(applied.background, Some(backgrounds.join("1-night.png")));
         assert!(backgrounds.join("2-dawn.png").is_file());
+        assert!(backgrounds.join("loops/2-dawn.mp4").is_file());
+        assert!(backgrounds.join("intros/2-dawn.mp4").is_file());
         assert_eq!(
             std::fs::read_to_string(backgrounds.join("1-night.png")).expect("read"),
             "own"
@@ -698,13 +794,14 @@ mod tests {
             command: "player \"$1\"".to_owned(),
             videos: true,
         });
+        background::change_mode(&f.state, Mode::Tile, None).expect("mode");
         let recorder = RecordingExecutor::default();
 
         let applied = apply(&request, &recorder).expect("apply");
 
         let video = f.state.join("current/theme/backgrounds/1-loop.mp4");
         assert_eq!(applied.background.as_ref(), Some(&video));
-        let painted = format!("sh -c player \"$1\" riso {}", video.display());
+        let painted = format!("sh -c player \"$1\" riso {} tile", video.display());
         assert!(
             recorder.calls().contains(&painted),
             "the painter was not run: {:?}",

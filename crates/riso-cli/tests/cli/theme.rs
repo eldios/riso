@@ -121,3 +121,156 @@ fn an_ambiguous_loose_name_is_refused() {
     ]);
     assert!(!run.status.success());
 }
+
+#[test]
+fn theme_set_writes_no_hyprland_conf_and_leaves_the_users_alone() {
+    let sb = Sandbox::new();
+    sb.theme("tokyo-night");
+    let mine = sb.write(
+        ".config/hypr/hyprland.conf",
+        "general {\n    border_size = 3\n}\n",
+    );
+
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+
+    assert!(!sb.state().join("current/theme/hyprland.conf").exists());
+    assert!(sb.state().join("current/theme/hyprland.lua").is_file());
+    assert_eq!(
+        std::fs::read_to_string(mine).expect("read"),
+        "general {\n    border_size = 3\n}\n"
+    );
+}
+
+#[test]
+fn the_gui_picker_applies_with_the_options_it_was_given() {
+    let sb = Sandbox::new();
+    sb.fake_carousel();
+    sb.logging_bin("hyprctl");
+    let mine = sb.home().join("mine");
+    std::fs::create_dir_all(mine.join("solar")).expect("mkdir");
+    std::fs::copy(
+        sb.theme("tokyo-night").join("colors.toml"),
+        mine.join("solar/colors.toml"),
+    )
+    .expect("copy");
+    let state = sb.home().join("elsewhere");
+    let (mine, state_arg) = (mine.to_str().expect("utf8"), state.to_str().expect("utf8"));
+
+    let run = sb.riso(&[
+        "theme",
+        "set",
+        "--gui",
+        "--themes",
+        mine,
+        "--state",
+        state_arg,
+        "--desktop",
+        "hyprland",
+        "--no-reload",
+    ]);
+
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let applied = std::fs::read_to_string(state.join("current/theme.name")).expect("applied");
+    assert_eq!(applied.trim(), "solar");
+    assert!(!sb.state().exists(), "the default state was written");
+    assert!(sb.calls("hyprctl").is_empty(), "--no-reload reloaded");
+
+    let run = sb.riso(&[
+        "theme", "set", "--gui", "--themes", mine, "--state", state_arg,
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let current = std::fs::read_to_string(sb.home().join("current")).expect("current");
+    assert_eq!(current.trim(), "solar", "the marker ignored --state");
+}
+
+#[test]
+fn a_machine_wrapper_takes_a_bare_pick_and_options_go_to_riso() {
+    let sb = Sandbox::new();
+    sb.fake_carousel();
+    sb.real_bin("true");
+    sb.theme("tokyo-night");
+
+    let run = sb.riso_env(&["theme", "set", "--gui"], "RISO_CAROUSEL_APPLY", "true");
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert_eq!(sb.carousel_hooks()[2], "true");
+
+    let run = sb.riso_env(
+        &["theme", "set", "--gui", "--no-reload"],
+        "RISO_CAROUSEL_APPLY",
+        "true",
+    );
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(
+        sb.carousel_hooks()[2].ends_with(" theme set '--no-reload' --"),
+        "{:?}",
+        sb.carousel_hooks()
+    );
+}
+
+#[test]
+fn the_gui_catalog_picker_installs_with_the_options_it_was_given() {
+    let sb = Sandbox::new();
+    sb.fake_carousel();
+    let into = sb.home().join("it's mine");
+    let into = into.to_str().expect("utf8");
+
+    sb.riso(&[
+        "theme",
+        "install",
+        "--gui",
+        "--catalog",
+        "file:///nonexistent/index.json",
+        "--into",
+        into,
+        "--name",
+        "local",
+        "--trust",
+    ]);
+
+    let apply = &sb.carousel_hooks()[2];
+    assert!(
+        apply.ends_with(&format!(
+            " theme install --from-catalog --catalog 'file:///nonexistent/index.json' \
+             '--into' '{}' '--name' 'local' '--trust' --",
+            into.replace('\'', "'\\''")
+        )),
+        "{apply}"
+    );
+}
+
+#[test]
+fn theme_set_names_a_wired_fragment_it_did_not_produce() {
+    let sb = Sandbox::new();
+    sb.theme("tokyo-night");
+    sb.fake_bin("hyprlock");
+    let wire = sb.riso(&["config", "wire", "hyprlock", "--yes"]);
+    assert!(wire.status.success(), "stderr: {}", err(&wire));
+
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(
+        !err(&run).contains("no theme file or template"),
+        "{}",
+        err(&run)
+    );
+
+    let run = sb.riso(&[
+        "theme",
+        "set",
+        "tokyo-night",
+        "--desktop",
+        "none",
+        "--no-builtin",
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let config = sb.home().join(".config/hypr/hyprlock.conf");
+    let fragment = sb.state().join("current/theme/hyprlock.conf");
+    let expected = format!(
+        "riso: {} includes {}, which no theme file or template produced",
+        config.display(),
+        fragment.display()
+    );
+    assert!(err(&run).contains(&expected), "stderr: {}", err(&run));
+    assert!(!fragment.exists());
+}

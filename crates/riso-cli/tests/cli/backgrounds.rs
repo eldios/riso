@@ -57,6 +57,111 @@ fn mode_roundtrips_and_get_reports_both() {
 }
 
 #[test]
+fn the_mode_reaches_the_command_and_a_new_mode_redraws_the_wallpaper() {
+    let sb = Sandbox::new();
+    sb.real_bin("sh");
+    let command = r#"printf '%s %s' "$1" "$2" > "$HOME/painted""#;
+    let run = sb.riso(&["config", "set", "background-command", command]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let painted = || std::fs::read_to_string(sb.home().join("painted")).expect("painted");
+
+    theme_with_backgrounds(&sb);
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1-first.png fill"), "{}", painted());
+
+    let run = sb.riso(&["backgrounds", "mode", "tile"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1-first.png tile"), "{}", painted());
+
+    let run = sb.riso(&["backgrounds", "next"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/2-second.png tile"), "{}", painted());
+
+    let image = sb.state().join("current/theme/backgrounds/1-first.png");
+    let run = sb.riso(&["backgrounds", "set", image.to_str().expect("utf8")]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1-first.png tile"), "{}", painted());
+
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1-first.png tile"), "{}", painted());
+
+    std::fs::remove_file(sb.home().join("painted")).expect("rm");
+    let run = sb.riso(&["backgrounds", "mode", "center", "--no-reload"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(!sb.home().join("painted").exists(), "--no-reload redrew");
+    let run = sb.riso(&["backgrounds", "get"]);
+    assert!(out(&run).contains("mode center"), "stdout: {}", out(&run));
+}
+
+#[test]
+fn a_mode_riso_never_wrote_fails_loudly() {
+    let sb = Sandbox::new();
+    theme_with_backgrounds(&sb);
+    std::fs::write(sb.state().join("current/background.mode"), "zoom\n").expect("write");
+    let run = sb.riso(&["backgrounds", "get"]);
+    assert!(!run.status.success());
+    assert!(err(&run).contains("'zoom'"), "stderr: {}", err(&run));
+}
+
+#[test]
+fn a_mode_omarchy_cannot_draw_is_named_on_omarchy() {
+    let sb = Sandbox::new();
+    let omarchy = sb.home().join("omarchy");
+    let omarchy = omarchy.to_str().expect("utf8");
+    let run = sb.riso_env(&["backgrounds", "mode", "fit"], "OMARCHY_PATH", omarchy);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(err(&run).contains("fill only"), "stderr: {}", err(&run));
+    let run = sb.riso_env(&["backgrounds", "mode", "fill"], "OMARCHY_PATH", omarchy);
+    assert!(err(&run).is_empty(), "stderr: {}", err(&run));
+}
+
+#[test]
+fn the_gui_picker_sets_a_background_with_the_options_it_was_given() {
+    let sb = Sandbox::new();
+    sb.fake_carousel();
+    let run = sb.riso(&["config", "set", "background-command", "exit 1"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let dir = sb.theme("tokyo-night").join("backgrounds");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("1-first.png"), b"png").expect("write");
+    let state = sb.home().join("elsewhere");
+    let state_arg = state.to_str().expect("utf8");
+    let run = sb.riso(&[
+        "theme",
+        "set",
+        "tokyo-night",
+        "--state",
+        state_arg,
+        "--desktop",
+        "none",
+        "--no-reload",
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    std::fs::remove_file(state.join("current/background")).expect("rm link");
+
+    let run = sb.riso(&["bg", "set", "--gui", "--state", state_arg, "--no-reload"]);
+
+    assert!(
+        run.status.success(),
+        "the command ran despite --no-reload: {}",
+        err(&run)
+    );
+    let link = std::fs::read_link(state.join("current/background")).expect("link");
+    assert!(link.ends_with("1-first.png"), "{}", link.display());
+}
+
+#[test]
+fn bg_is_an_alias_of_backgrounds() {
+    let sb = Sandbox::new();
+    theme_with_backgrounds(&sb);
+    let run = sb.riso(&["bg", "get"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(out(&run).contains("1-first.png"), "stdout: {}", out(&run));
+}
+
+#[test]
 fn next_reaches_a_video_only_on_a_desktop_that_plays_it() {
     let sb = Sandbox::new();
     let dir = sb.theme("tokyo-night").join("backgrounds");
@@ -117,6 +222,55 @@ fn a_configured_command_draws_every_change_and_unlocks_videos() {
     let run = sb.riso(&["backgrounds", "next"]);
     assert!(run.status.success(), "stderr: {}", err(&run));
     assert!(painted().ends_with("/2-loop; echo x.mp4"), "{}", painted());
+}
+
+#[test]
+fn a_command_that_plays_videos_gets_the_loop_while_the_image_stays_chosen() {
+    let sb = Sandbox::new();
+    sb.real_bin("sh");
+    for (key, value) in [
+        ("background-command", r#"printf %s "$1" > "$HOME/painted""#),
+        ("background-command-videos", "true"),
+    ] {
+        let run = sb.riso(&["config", "set", key, value]);
+        assert!(run.status.success(), "stderr: {}", err(&run));
+    }
+    let dir = sb.theme("tokyo-night").join("backgrounds");
+    std::fs::create_dir_all(dir.join("loops")).expect("mkdir");
+    std::fs::write(dir.join("1.png"), b"png").expect("write");
+    std::fs::write(dir.join("loops/1.mp4"), b"mp4").expect("write");
+    let painted = || std::fs::read_to_string(sb.home().join("painted")).expect("painted");
+    let shown = |sb: &Sandbox| {
+        let run = sb.riso(&["backgrounds", "get"]);
+        assert!(run.status.success(), "stderr: {}", err(&run));
+        out(&run).lines().next().unwrap_or_default().to_owned()
+    };
+
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/loops/1.mp4"), "{}", painted());
+    assert!(shown(&sb).ends_with("/1.png"), "{}", shown(&sb));
+
+    std::fs::remove_file(sb.home().join("painted")).expect("rm");
+    let image = sb.state().join("current/theme/backgrounds/1.png");
+    let run = sb.riso(&["backgrounds", "set", image.to_str().expect("utf8")]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/loops/1.mp4"), "{}", painted());
+    assert!(shown(&sb).ends_with("/1.png"), "{}", shown(&sb));
+    let remembered =
+        std::fs::read_to_string(sb.state().join("backgrounds/tokyo-night")).expect("memory");
+    assert!(remembered.trim().ends_with("/1.png"), "{remembered}");
+
+    let run = sb.riso(&["backgrounds", "next"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/loops/1.mp4"), "{}", painted());
+    assert!(shown(&sb).ends_with("/1.png"), "{}", shown(&sb));
+
+    let run = sb.riso(&["config", "set", "background-command-videos", "false"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let run = sb.riso(&["backgrounds", "next"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1.png"), "{}", painted());
 }
 
 #[test]

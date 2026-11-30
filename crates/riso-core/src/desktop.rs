@@ -4,7 +4,7 @@
 //! that knowledge in one enum is what stops the rest of riso from assuming a
 //! particular desktop is running.
 
-use crate::background::Media;
+use crate::background::{Media, Mode};
 use crate::reload::{base64, Executor, ReloadError};
 
 /// The desktops riso knows how to notify.
@@ -187,6 +187,49 @@ impl Desktop {
         let _ = exec.run("omarchy-hook", &["theme-set".to_owned(), theme.to_owned()]);
     }
 
+    /// Hand the desktop's own wallpaper drawing a new scaling mode.
+    ///
+    /// Noctalia keeps one mode for every output and reloads when it is set;
+    /// its `config-set` takes a TOML value, hence the quotes. No Noctalia
+    /// running is the normal case. Anything but its `ok` reply is an error:
+    /// its client also exits 0 when the instance closes without answering.
+    /// Omarchy always fills and has no mode to set.
+    pub fn set_background_mode(
+        self,
+        exec: &dyn Executor,
+        mode: Mode,
+    ) -> Result<ModeDelivery, ReloadError> {
+        let args = noctalia_args(&[
+            "msg",
+            "config-set",
+            "wallpaper.fill_mode",
+            &format!("\"{}\"", noctalia_fill_mode(mode)),
+        ]);
+        match exec.capture("noctalia", &args) {
+            Ok(reply) if reply.trim() == NOCTALIA_OK => Ok(ModeDelivery::Delivered),
+            Ok(reply) => Err(ReloadError::Failed(
+                "noctalia".to_owned(),
+                format!(
+                    "config-set wallpaper.fill_mode was not confirmed (reply: '{}')",
+                    reply.trim()
+                ),
+            )),
+            Err(ReloadError::Spawn(_, e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(ModeDelivery::NoInstance)
+            }
+            Err(ReloadError::Failed(_, message)) if message.contains(NOCTALIA_NOT_RUNNING) => {
+                Ok(ModeDelivery::NoInstance)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether the wallpaper this desktop draws itself can take `mode`.
+    /// A desktop that draws none has nothing to disagree with.
+    pub fn draws_in(self, mode: Mode) -> bool {
+        self != Self::Omarchy || mode == Mode::Fill
+    }
+
     /// Hand the desktop a new wallpaper.
     ///
     /// Only Omarchy draws its own: a bare compositor leaves wallpapers to
@@ -236,6 +279,33 @@ impl Desktop {
                 ],
             ),
         }
+    }
+}
+
+/// Whether a scaling mode reached a running Noctalia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeDelivery {
+    Delivered,
+    NoInstance,
+}
+
+/// What `noctalia msg` prints when no instance owns its socket; a refused
+/// command prints its own `error:` line instead (src/ipc/ipc_client.cpp,
+/// v5.6.0).
+const NOCTALIA_NOT_RUNNING: &str = "noctalia is not running";
+
+/// Noctalia's reply to a `config-set` it applied (tests/config_set_ipc_test.cpp,
+/// v5.6.0).
+const NOCTALIA_OK: &str = "ok";
+
+/// Noctalia's name for a mode: `fill` is its `crop`, `tile` its `repeat`.
+fn noctalia_fill_mode(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Fill => "crop",
+        Mode::Fit => "fit",
+        Mode::Center => "center",
+        Mode::Stretch => "stretch",
+        Mode::Tile => "repeat",
     }
 }
 
@@ -380,6 +450,77 @@ mod tests {
             .set_background(&recorder, std::path::Path::new("/b/img.png"), None)
             .expect("set");
         assert_eq!(recorder.calls(), ["noctalia msg wallpaper-set /b/img.png"]);
+    }
+
+    #[test]
+    fn hands_noctalia_the_mode_in_its_own_words() {
+        let cases = [
+            (Mode::Fill, "\"crop\""),
+            (Mode::Fit, "\"fit\""),
+            (Mode::Center, "\"center\""),
+            (Mode::Stretch, "\"stretch\""),
+            (Mode::Tile, "\"repeat\""),
+        ];
+        for (mode, value) in cases {
+            let recorder = RecordingExecutor::default();
+            recorder.will_output(&["ok\n"]);
+            let delivered = Desktop::Omarchy.set_background_mode(&recorder, mode);
+            assert_eq!(delivered.expect("delivered"), ModeDelivery::Delivered);
+            assert_eq!(
+                recorder.calls(),
+                [format!(
+                    "noctalia msg config-set wallpaper.fill_mode {value}"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn a_reply_other_than_ok_is_not_a_delivery() {
+        for reply in ["", "error: closed\n"] {
+            let recorder = RecordingExecutor::default();
+            recorder.will_output(&[reply]);
+            let error = Desktop::Hyprland
+                .set_background_mode(&recorder, Mode::Tile)
+                .expect_err("unconfirmed");
+            assert!(error.to_string().contains("not confirmed"), "{error}");
+        }
+    }
+
+    /// Fails every `capture` the way it is built to.
+    struct Failing(fn() -> ReloadError);
+
+    impl Executor for Failing {
+        fn run(&self, _: &str, _: &[String]) -> Result<(), ReloadError> {
+            Ok(())
+        }
+        fn capture(&self, _: &str, _: &[String]) -> Result<String, ReloadError> {
+            Err((self.0)())
+        }
+    }
+
+    #[test]
+    fn no_noctalia_is_no_delivery_and_a_refusal_is_an_error() {
+        let missing =
+            Failing(|| ReloadError::Spawn("noctalia".into(), std::io::ErrorKind::NotFound.into()));
+        let stopped = Failing(|| {
+            ReloadError::Failed("noctalia".into(), "error: noctalia is not running".into())
+        });
+        let refused = Failing(|| ReloadError::Failed("noctalia".into(), "error: no".into()));
+        for absent in [missing, stopped] {
+            let delivered = Desktop::Hyprland.set_background_mode(&absent, Mode::Tile);
+            assert_eq!(delivered.expect("absent"), ModeDelivery::NoInstance);
+        }
+        assert!(Desktop::Hyprland
+            .set_background_mode(&refused, Mode::Tile)
+            .is_err());
+    }
+
+    #[test]
+    fn omarchy_draws_its_wallpaper_in_fill_alone() {
+        assert!(Desktop::Omarchy.draws_in(Mode::Fill));
+        assert!(!Desktop::Omarchy.draws_in(Mode::Tile));
+        assert!(Desktop::Hyprland.draws_in(Mode::Tile));
     }
 
     #[test]

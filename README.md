@@ -60,7 +60,9 @@ the files your desktop reads.
   config. Run `riso config check` after installing: it lists what is
   missing and the exact line each application needs; `riso config wire`
   adds those lines for you, one confirmation per file, and
-  `riso restore` puts every touched file back.
+  `riso restore` puts every touched file back. Hyprland is wired only
+  through `~/.config/hypr/hyprland.lua` (Hyprland 0.55+), which riso
+  never creates; a hyprlang `hyprland.conf` is not wired.
 
 <details>
 <summary><strong>Arch and the Arch family</strong></summary>
@@ -169,9 +171,10 @@ riso theme set --tui
 | `riso theme get\|list` | what is applied, what is installed |
 | `riso theme update` | bring installed themes up to date |
 | `riso theme validate <path>` | is this safe to install |
+| `riso theme remove <name>` | remove a theme riso installed |
 | `riso backgrounds set\|next` | the wallpaper: which image... |
-| `riso backgrounds mode\|get` | ...and how it scales |
-| `riso plugin list` | what teaches riso about more applications |
+| `riso backgrounds mode\|get` | ...and how it is scaled: fill, fit, center, stretch, tile |
+| `riso plugin list\|install\|remove` | what teaches riso about more applications |
 | `riso dev palette\|render` | theme-author tools |
 | `riso config` | the few persistent options |
 | `riso config check [name]` | can this system carry riso, whole or one check by name |
@@ -181,7 +184,7 @@ riso theme set --tui
 | `riso uninstall --yes` | put everything back and forget the state |
 
 Every component has a single-letter alias (`riso t s` is `riso theme
-set`, `backgrounds` also answers to `b`) and every command takes
+set`, `backgrounds` also answers to `b` and `bg`) and every command takes
 `-o human|json|yaml`, so scripts read structure instead of parsing
 prose. `riso(1)` has the options; the handful worth keeping live in
 `~/.config/riso/config.toml`, managed by `riso config`.
@@ -195,7 +198,7 @@ wlroots compositor (Hyprland, Sway, niri). It is an optional
 requirement: riso works without it, and images need nothing extra.
 riso does not ship it; it is `mpvpaper` in the AUR and in nixpkgs,
 elsewhere build it from source. riso runs a command on every change,
-with the file as `$1`:
+with the file as `$1` and the scaling mode as `$2`:
 
 ```bash
 riso config set background-command "pkill -f '^[^ ]*mpvpaper '; mpvpaper -f -o 'no-audio loop' ALL \"\$1\""
@@ -208,6 +211,23 @@ and the pattern only matches a command that starts with `mpvpaper`, so
 the shell running the recipe is spared. The second line declares that
 the command plays videos, which makes `mp4`, `m4v`, `mov`, `webm`,
 `mkv` and `avi` files wallpapers on that desktop too.
+
+The modes are those of `swaybg`, so a still-image command can hand
+`$2` straight over, and `riso backgrounds mode` redraws the wallpaper
+with the new one:
+
+```bash
+riso config set background-command "pkill -x swaybg; swaybg -i \"\$1\" -m \"\$2\" &"
+```
+
+Noctalia takes the mode too, when it changes or with the next wallpaper
+if it was not running; Omarchy always draws in `fill`.
+
+A theme can pair an image with a loop under the same name:
+`backgrounds/1-road.png` and `backgrounds/loops/1-road.mp4`. When the
+command plays videos, it gets the loop in the image's place. The
+current background, `riso backgrounds get` and the choice remembered
+for the theme keep naming the image.
 
 ## How a theme is put together
 
@@ -222,6 +242,10 @@ Layer 4 is what makes a theme impossible to leave incomplete; layer 1
 is what lets an author overrule the generator on the file they care
 about. Fonts are tokens like colours, so a theme carries its own
 typography instead of leaving it to a setting somewhere else.
+
+`--no-builtin` drops layer 4, so an application with no file from the
+theme and no user template gets no fragment. Its include then points at
+nothing, and `riso theme set` names each config and missing fragment.
 
 ### Your configuration stays yours
 
@@ -268,9 +292,10 @@ These two are the official themes. The catalog grows with community
 submissions: browse it at [catalog.riso.re](https://catalog.riso.re).
 It is a [static index](https://github.com/eldios/riso-themes) pointing
 at ordinary git repositories, so publishing a theme needs no account
-anywhere and installing one is a clone with a checksum. Every command
-that reads the catalog, the pickers included, takes `--catalog <URL>`
-to read another index instead.
+anywhere and installing one is a git clone, checked out at the commit
+the catalog pins when it pins one. Every command that reads the
+catalog, the pickers included, takes `--catalog <URL>` to read another
+index instead, and `RISO_CATALOG` sets that index for a whole session.
 
 | | |
 | :---: | :---: |
@@ -302,7 +327,7 @@ written for either works on both. See [NOTICE](NOTICE).
 
 ```bash
 nix develop        # toolchain plus every tool the gates need
-just ci            # format, lint, tests
+just ci            # format, lint, tests, Nix package build
 just conformance   # the interoperability check
 ```
 

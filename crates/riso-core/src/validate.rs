@@ -64,24 +64,6 @@ const PALETTE_FILES: &[&str] = &["colors.toml", "light.mode"];
 /// Directories whose images people look at rather than programs read.
 const PICTURE_DIRS: &[&str] = &["docs", "screenshots"];
 
-/// Limits a catalog places on what it will carry.
-#[derive(Debug, Clone)]
-pub struct Limits {
-    pub max_file_bytes: u64,
-    pub max_total_bytes: u64,
-    pub require_license: bool,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            max_file_bytes: 5 * 1024 * 1024,
-            max_total_bytes: 20 * 1024 * 1024,
-            require_license: true,
-        }
-    }
-}
-
 /// Something about a theme that a catalog should not accept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finding {
@@ -107,20 +89,13 @@ pub enum Finding {
     Symlink(PathBuf),
     NoPalette,
     NoLicense,
-    FileTooLarge {
-        path: PathBuf,
-        bytes: u64,
-    },
-    ThemeTooLarge {
-        bytes: u64,
-    },
 }
 
 impl Finding {
     /// Whether this alone should stop an install.
     ///
-    /// Size and licensing are catalog policy; the rest is the theme trying to
-    /// be a program.
+    /// Licensing is catalog policy; the rest is the theme trying to be a
+    /// program.
     pub fn is_fatal(&self) -> bool {
         matches!(
             self,
@@ -152,50 +127,37 @@ impl Finding {
             Self::Symlink(path) => format!("{}: is a symlink", path.display()),
             Self::NoPalette => "no colors.toml or alacritty.toml: this is not a theme".to_owned(),
             Self::NoLicense => "no LICENSE file".to_owned(),
-            Self::FileTooLarge { path, bytes } => {
-                format!(
-                    "{}: {bytes} bytes is over the per-file limit",
-                    path.display()
-                )
-            }
-            Self::ThemeTooLarge { bytes } => format!("{bytes} bytes is over the theme limit"),
         }
     }
 }
 
 /// Inspect a theme directory.
-pub fn validate(theme_dir: &Path, limits: &Limits) -> Result<Vec<Finding>, IoError> {
+pub fn validate(theme_dir: &Path) -> Result<Vec<Finding>, IoError> {
     let mut findings = Vec::new();
 
-    if !theme_dir.join("colors.toml").is_file() {
+    if !crate::catalog::THEME_FILES
+        .iter()
+        .any(|file| theme_dir.join(file).is_file())
+    {
         findings.push(Finding::NoPalette);
     }
-    if limits.require_license && !has_license(theme_dir) {
+    if !has_license(theme_dir)? {
         findings.push(Finding::NoLicense);
     }
-
-    let mut total = 0u64;
-    walk(theme_dir, theme_dir, limits, &mut total, &mut findings)?;
-
-    if total > limits.max_total_bytes {
-        findings.push(Finding::ThemeTooLarge { bytes: total });
-    }
+    walk(theme_dir, theme_dir, &mut findings)?;
     Ok(findings)
 }
 
-fn has_license(dir: &Path) -> bool {
-    ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"]
-        .iter()
-        .any(|name| dir.join(name).is_file())
+/// A top-level file under any name `is_licence` admits.
+fn has_license(dir: &Path) -> Result<bool, IoError> {
+    let entries = std::fs::read_dir(dir).map_err(|e| IoError::Read(dir.into(), e))?;
+    Ok(entries.filter_map(Result::ok).any(|entry| {
+        is_licence(&entry.file_name().to_string_lossy().to_ascii_lowercase())
+            && entry.path().is_file()
+    }))
 }
 
-fn walk(
-    root: &Path,
-    dir: &Path,
-    limits: &Limits,
-    total: &mut u64,
-    findings: &mut Vec<Finding>,
-) -> Result<(), IoError> {
+fn walk(root: &Path, dir: &Path, findings: &mut Vec<Finding>) -> Result<(), IoError> {
     let entries = std::fs::read_dir(dir).map_err(|e| IoError::Read(dir.into(), e))?;
     let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
     paths.sort();
@@ -212,17 +174,10 @@ fn walk(
             continue;
         }
         if metadata.is_dir() {
-            walk(root, &path, limits, total, findings)?;
+            walk(root, &path, findings)?;
             continue;
         }
 
-        *total += metadata.len();
-        if metadata.len() > limits.max_file_bytes {
-            findings.push(Finding::FileTooLarge {
-                path: relative(root, &path),
-                bytes: metadata.len(),
-            });
-        }
         if is_runnable(&metadata) {
             findings.push(Finding::Runnable(relative(root, &path)));
         }
@@ -292,11 +247,15 @@ fn is_licence(lowercase_name: &str) -> bool {
         && (extension.is_empty() || DOC_EXTENSIONS.contains(&extension))
 }
 
+/// A file the line scan skips: binary data no program reads as text. A
+/// video counts too, which keeps a large loop out of memory.
 fn is_binary(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| BINARY_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+    crate::background::is_video(path)
+        || path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| BINARY_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+            .unwrap_or(false)
 }
 
 fn is_documentation(path: &Path) -> bool {
@@ -412,7 +371,7 @@ mod tests {
     }
 
     fn findings(path: &Path) -> Vec<Finding> {
-        validate(path, &Limits::default()).expect("validate")
+        validate(path).expect("validate")
     }
 
     /// What the line scan found, leaving aside the files flagged whole.
@@ -664,6 +623,57 @@ mod tests {
     }
 
     #[test]
+    fn any_admitted_licence_name_satisfies_the_licence_check() {
+        for name in ["LICENSE-MIT", "COPYING.txt", "Licence.md", "license"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = theme(dir.path());
+            std::fs::rename(path.join("LICENSE"), path.join(name)).expect("rename");
+
+            assert_eq!(findings(&path), [], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_licence_does_not_satisfy_the_licence_check() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        std::fs::remove_file(path.join("LICENSE")).expect("remove");
+        std::fs::write(path.join("LICENSE.lua.tpl"), "return {}\n").expect("write");
+        std::fs::write(path.join("LICENSE.sh"), "true\n").expect("write");
+
+        let found = findings(&path);
+        assert!(found.contains(&Finding::NoLicense));
+        assert_eq!(
+            not_allowed(&path),
+            [
+                PathBuf::from("LICENSE.lua.tpl"),
+                PathBuf::from("LICENSE.sh")
+            ]
+        );
+    }
+
+    #[test]
+    fn loop_and_intro_videos_need_no_trust() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        for name in [
+            "backgrounds/1.png",
+            "backgrounds/loops/1.mp4",
+            "backgrounds/intros/1.webm",
+            "backgrounds/loops/run.sh",
+        ] {
+            let file = path.join(name);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+            std::fs::write(file, "x").expect("write");
+        }
+
+        assert_eq!(
+            not_allowed(&path),
+            [PathBuf::from("backgrounds/loops/run.sh")]
+        );
+    }
+
+    #[test]
     fn media_is_allowed_only_where_a_theme_keeps_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = theme(dir.path());
@@ -722,6 +732,18 @@ mod tests {
     }
 
     #[test]
+    fn an_alacritty_palette_is_a_palette() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        std::fs::remove_file(path.join("colors.toml")).expect("rm");
+        std::fs::write(path.join("alacritty.toml"), "[colors.normal]\n").expect("write");
+
+        let found = findings(&path);
+        assert!(!found.contains(&Finding::NoPalette), "{found:?}");
+        assert_eq!(not_allowed(&path), [PathBuf::from("alacritty.toml")]);
+    }
+
+    #[test]
     fn reports_a_missing_palette_and_licence() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("bare");
@@ -738,19 +760,32 @@ mod tests {
     }
 
     #[test]
-    fn reports_a_file_over_the_limit() {
+    fn a_video_is_never_read_as_text() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = theme(dir.path());
-        std::fs::write(path.join("huge.png"), vec![0u8; 2048]).expect("write");
+        let loops = path.join("backgrounds/loops");
+        std::fs::create_dir_all(&loops).expect("mkdir");
+        // Text that would be a finding in a config file: a video is only
+        // ever decoded by a player, so its bytes are never scanned.
+        std::fs::write(loops.join("1.mp4"), "bind = SUPER, X, exec, /home/x/run\n").expect("write");
 
-        let limits = Limits {
-            max_file_bytes: 1024,
-            ..Default::default()
-        };
-        let found = validate(&path, &limits).expect("validate");
-        assert!(found
-            .iter()
-            .any(|f| matches!(f, Finding::FileTooLarge { .. })));
+        assert_eq!(findings(&path), []);
+    }
+
+    #[test]
+    fn size_alone_is_no_finding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        let loops = path.join("backgrounds/loops");
+        std::fs::create_dir_all(&loops).expect("mkdir");
+        // Sparse files: large on paper, next to nothing on disk.
+        for (name, mib) in [("backgrounds/1.png", 24), ("backgrounds/loops/1.mp4", 6)] {
+            std::fs::File::create(path.join(name))
+                .and_then(|file| file.set_len(mib * 1024 * 1024))
+                .expect("sparse file");
+        }
+
+        assert_eq!(findings(&path), []);
     }
 
     #[test]

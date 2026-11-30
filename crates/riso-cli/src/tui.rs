@@ -7,6 +7,7 @@
 //! plain TTY still gets a picture rather than an error.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::IsTerminal;
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -18,7 +19,7 @@ use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{Resize, StatefulImage};
 
-use crate::data::{self, Purpose, What};
+use crate::data::{self, Forward, Purpose, What};
 
 /// What the user picked, if anything.
 enum Exit {
@@ -26,17 +27,14 @@ enum Exit {
     Quit,
 }
 
-pub fn run(what: What, purpose: Purpose, state: Option<std::path::PathBuf>) -> Result<(), String> {
+pub fn run(what: What, purpose: Purpose, forward: &Forward) -> Result<(), String> {
     if !std::io::stdout().is_terminal() {
         return Err("--tui needs a terminal; use --gui or pass a value".to_owned());
     }
 
-    let state = match state {
-        Some(dir) => dir,
-        None => crate::paths::default_state_dir()?,
-    };
+    let state = crate::paths::state_or_default(forward.state.clone())?;
     let rows = match &what {
-        What::Themes => data::theme_rows(),
+        What::Themes => data::theme_rows(&forward.theme_dirs),
         What::Backgrounds => data::background_rows(&state),
         What::Catalog(url) => data::catalog_rows(&riso_core::reload::ProcessExecutor, url),
     };
@@ -75,23 +73,9 @@ pub fn run(what: What, purpose: Purpose, state: Option<std::path::PathBuf>) -> R
         Exit::Quit => Ok(()),
         Exit::Chosen(value) => match purpose {
             Purpose::Browse => Ok(()),
-            Purpose::Apply | Purpose::Install => apply(what, &value, &state),
+            Purpose::Apply | Purpose::Install => apply(&what, &value, forward),
         },
     }
-}
-
-/// Install a catalog pick through this same binary, gate and all, from
-/// the catalog it was picked in.
-fn install(name: &str, catalog: &str) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let status = std::process::Command::new(exe)
-        .args(["theme", "install", name, "--catalog", catalog])
-        .status()
-        .map_err(|e| e.to_string())?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "installing the pick failed".to_owned())
 }
 
 /// Swallow whatever is already buffered on the tty.
@@ -304,40 +288,91 @@ fn load_preview(picker: &Picker, path: Option<&std::path::Path>) -> Option<State
 /// Hand the pick over, exactly the way the GUI would.
 ///
 /// The environment can name the apply command, which is how a machine's own
-/// wrapper carries the theme to whatever shells it runs; without one the
-/// binary applies through itself, so the picker works out of the box.
-fn apply(what: What, value: &str, state: &std::path::Path) -> Result<(), String> {
-    let (env, fallback_arg) = match what {
-        What::Themes => ("RISO_CAROUSEL_APPLY", "theme"),
-        What::Backgrounds => ("RISO_CAROUSEL_APPLY_BG", "backgrounds"),
+/// wrapper carries the theme to whatever shells it runs; without one, or
+/// when the picker was given options the wrapper would not see, the binary
+/// applies through itself, so the picker works out of the box.
+fn apply(what: &What, value: &str, forward: &Forward) -> Result<(), String> {
+    let wrapper = match what {
+        What::Themes => Some("RISO_CAROUSEL_APPLY"),
+        What::Backgrounds => Some("RISO_CAROUSEL_APPLY_BG"),
         // Catalog picks install, and never through apply.
-        What::Catalog(url) => return install(value, &url),
+        What::Catalog(_) => None,
     };
-
-    if let Ok(command) = std::env::var(env) {
-        if !command.trim().is_empty() {
-            let status = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(format!("{command} \"$1\""))
-                .arg("riso-tui")
-                .arg(value)
-                .status()
-                .map_err(|e| e.to_string())?;
-            return status
-                .success()
-                .then_some(())
-                .ok_or_else(|| format!("{command} failed"));
-        }
+    let wrapper = wrapper
+        .filter(|_| forward.options.is_empty())
+        .and_then(|env| std::env::var(env).ok())
+        .filter(|command| !command.trim().is_empty());
+    if let Some(command) = wrapper {
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{command} \"$1\""))
+            .arg("riso-tui")
+            .arg(value)
+            .status()
+            .map_err(|e| e.to_string())?;
+        return status
+            .success()
+            .then_some(())
+            .ok_or_else(|| format!("{command} failed"));
     }
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let status = std::process::Command::new(exe)
-        .args([fallback_arg, "set", value, "--state"])
-        .arg(state)
+        .args(pick_args(what, value, forward))
         .status()
         .map_err(|e| e.to_string())?;
     status
         .success()
         .then_some(())
         .ok_or_else(|| "applying the pick failed".to_owned())
+}
+
+/// The riso command line a pick runs: the command, the picker's own
+/// options, then the pick after `--`, so no value is read as an option.
+fn pick_args(what: &What, value: &str, forward: &Forward) -> Vec<OsString> {
+    let mut args: Vec<OsString> = match what {
+        What::Themes => vec!["theme".into(), "set".into()],
+        What::Backgrounds => vec!["backgrounds".into(), "set".into()],
+        What::Catalog(url) => vec![
+            "theme".into(),
+            "install".into(),
+            "--from-catalog".into(),
+            "--catalog".into(),
+            url.into(),
+        ],
+    };
+    args.extend(forward.options.iter().cloned());
+    args.extend(["--".into(), value.into()]);
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pick_runs_with_the_picker_options_and_after_a_separator() {
+        let forward = Forward {
+            options: vec!["--state".into(), "/s".into(), "--no-reload".into()],
+            ..Forward::default()
+        };
+        let cases = [
+            (What::Themes, "theme set --state /s --no-reload -- -dashed"),
+            (
+                What::Backgrounds,
+                "backgrounds set --state /s --no-reload -- -dashed",
+            ),
+            (
+                What::Catalog("https://c.test/i.json".to_owned()),
+                "theme install --from-catalog --catalog https://c.test/i.json --state /s --no-reload -- -dashed",
+            ),
+        ];
+        for (what, expected) in cases {
+            let args: Vec<String> = pick_args(&what, "-dashed", &forward)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(args.join(" "), expected);
+        }
+    }
 }

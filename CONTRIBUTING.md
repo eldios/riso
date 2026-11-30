@@ -30,8 +30,9 @@ just ci
 ```
 
 `just ci` runs the same gates as the CI workflow: formatting, clippy
-with warnings as errors over every target, the tests, and the README
-command check. A change is ready when it is green locally.
+with warnings as errors over every target, the tests, the README
+command check, and the Nix package build with its own test run. A
+change is ready when it is green locally.
 
 Tests go with the behaviour they cover. Unit tests sit next to the code;
 `crates/riso-cli/tests/cli` runs the real binary in a sandboxed home and

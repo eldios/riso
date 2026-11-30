@@ -13,14 +13,7 @@ pub fn write_atomic(target: &Path, contents: &str) -> Result<(), IoError> {
 }
 
 pub fn write_atomic_bytes(target: &Path, contents: &[u8]) -> Result<(), IoError> {
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| IoError::NoParent(target.into()))?;
-    std::fs::create_dir_all(parent).map_err(|e| IoError::Write(parent.into(), e))?;
-
-    let temporary = temporary_path(target);
-    std::fs::write(&temporary, contents).map_err(|e| IoError::Write(temporary.clone(), e))?;
+    let temporary = temporary_beside(target, contents)?;
 
     // Same directory, so the rename cannot cross a filesystem boundary.
     match std::fs::rename(&temporary, target) {
@@ -32,16 +25,70 @@ pub fn write_atomic_bytes(target: &Path, contents: &[u8]) -> Result<(), IoError>
     }
 }
 
-/// A sibling path that keeps the full file name.
+/// Publish `contents` at `target` only if nothing is there yet: a file that
+/// appeared after the caller looked is never replaced.
+pub fn create_new(target: &Path, contents: &str) -> Result<(), IoError> {
+    let temporary = temporary_beside(target, contents.as_bytes())?;
+    // link(2) fails with EEXIST instead of replacing, unlike rename(2).
+    let linked = std::fs::hard_link(&temporary, target);
+    let _ = std::fs::remove_file(&temporary);
+    linked.map_err(|e| IoError::Write(target.into(), e))
+}
+
+fn temporary_beside(target: &Path, contents: &[u8]) -> Result<PathBuf, IoError> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| IoError::NoParent(target.into()))?;
+    std::fs::create_dir_all(parent).map_err(|e| IoError::Write(parent.into(), e))?;
+    write_temporary(target, contents)
+}
+
+/// Write `contents` to a new sibling of `target` and return its path.
 ///
-/// Appending rather than replacing the extension keeps `gtk.css` and `gtk.ini`
-/// from colliding on the same temporary file.
-fn temporary_path(target: &Path) -> PathBuf {
+/// The file is created exclusively, so neither a concurrent write nor a link
+/// planted at the name can be written through. A file being replaced lends
+/// its permissions before any content lands, so a private file never turns
+/// readable for a moment, or for good.
+fn write_temporary(target: &Path, contents: &[u8]) -> Result<PathBuf, IoError> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let replaced = std::fs::metadata(target).ok().map(|m| m.permissions());
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "riso".to_owned());
-    target.with_file_name(format!(".{name}.riso-tmp"))
+    let mut attempt = 0u32;
+    let (path, mut file) = loop {
+        // Keeping the full name keeps `gtk.css` and `gtk.ini` apart; the pid
+        // and the attempt keep concurrent writers apart.
+        let path =
+            target.with_file_name(format!(".{name}.{}.{attempt}.riso-tmp", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        if replaced.is_some() {
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(file) => break (path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 100 => {
+                attempt += 1;
+            }
+            Err(e) => return Err(IoError::Write(path, e)),
+        }
+    };
+    let written = (|| {
+        if let Some(permissions) = &replaced {
+            file.set_permissions(std::fs::Permissions::from_mode(permissions.mode() & 0o7777))?;
+        }
+        file.write_all(contents)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&path);
+        return Err(IoError::Write(path, e));
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -73,6 +120,41 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_permissions_of_the_file_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("private.conf");
+        std::fs::write(&target, "old").expect("seed");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+
+        write_atomic(&target, "new").expect("write");
+
+        let mode = std::fs::metadata(&target)
+            .expect("stat")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn never_writes_through_a_link_planted_at_a_temporary_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, "untouched").expect("seed");
+        let target = dir.path().join("out.css");
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join(".out.css.riso-tmp"))
+            .expect("symlink");
+
+        write_atomic(&target, "new").expect("write");
+
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "new");
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).expect("read"),
+            "untouched"
+        );
+    }
+
+    #[test]
     fn creates_missing_parent_directories() {
         let dir = tempfile::tempdir().expect("tempdir");
         let target = dir.path().join("a/b/out.css");
@@ -85,11 +167,33 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let css = dir.path().join("gtk.css");
         let ini = dir.path().join("gtk.ini");
-        assert_ne!(temporary_path(&css), temporary_path(&ini));
-
         write_atomic(&css, "css").expect("write css");
         write_atomic(&ini, "ini").expect("write ini");
         assert_eq!(std::fs::read_to_string(&css).expect("read"), "css");
         assert_eq!(std::fs::read_to_string(&ini).expect("read"), "ini");
+    }
+
+    fn only_the_target_is_left(dir: &Path) {
+        let names: Vec<_> = std::fs::read_dir(dir)
+            .expect("readdir")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+    }
+
+    #[test]
+    fn create_new_never_replaces_a_file_that_is_there() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("kitty.conf");
+        std::fs::write(&target, "mine").expect("seed");
+
+        let error = create_new(&target, "riso").expect_err("exists");
+        assert!(error.to_string().contains("exists"), "{error}");
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "mine");
+        only_the_target_is_left(dir.path());
+
+        let fresh = dir.path().join("sub/new.conf");
+        create_new(&fresh, "riso").expect("create");
+        assert_eq!(std::fs::read_to_string(&fresh).expect("read"), "riso");
     }
 }
