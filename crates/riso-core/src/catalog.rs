@@ -344,11 +344,7 @@ pub fn install_from_git(
     }
 
     if let Some(rev) = rev {
-        let git = |args: &[&str]| {
-            let mut full = vec!["-C".to_owned(), destination.to_string_lossy().into_owned()];
-            full.extend(args.iter().map(|a| (*a).to_owned()));
-            exec.capture("git", &full)
-        };
+        let git = git_in(exec, &destination);
         let checkout =
             commit_of(&git, rev).and_then(|commit| Ok(git(&["checkout", "--quiet", &commit])?));
         if let Err(error) = checkout {
@@ -404,8 +400,15 @@ fn git_in<'a>(
 }
 
 /// Git's arguments to run `args` inside `dir`.
+///
+/// Recursion stays off whatever the user's git config says: a checkout or
+/// reset that recursed would rewrite submodule contents nobody validated,
+/// local files inside them included.
 fn in_dir(dir: &Path, args: &[&str]) -> Vec<String> {
-    let mut full = vec!["-C".to_owned(), dir.to_string_lossy().into_owned()];
+    let mut full = ["-c", "submodule.recurse=false", "-C"]
+        .map(str::to_owned)
+        .to_vec();
+    full.push(dir.to_string_lossy().into_owned());
     full.extend(args.iter().map(|a| (*a).to_owned()));
     full
 }
@@ -909,48 +912,56 @@ mod tests {
         }
     }
 
+    /// A theme whose `backgrounds/pack.png` is a submodule, cloned with it
+    /// checked out: the origin, the submodule's own repository, the clone and
+    /// the submodule's checkout inside it.
+    fn theme_with_submodule(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let file = ["-c", "protocol.file.allow=always"];
+        let (origin, _) = clone_behind(dir);
+        let pack = dir.join("pack");
+        std::fs::create_dir_all(&pack).expect("mkdir");
+        std::fs::write(pack.join("a.png"), "a").expect("write");
+        git(&pack, &["init", "--quiet"]);
+        git(&pack, &["add", "-A"]);
+        git(&pack, &["commit", "--quiet", "--no-gpg-sign", "-m", "pack"]);
+        let add = [&file[..], &["submodule", "add", "--quiet"]].concat();
+        let add = [&add[..], &[pack.to_str().unwrap(), "backgrounds/pack.png"]].concat();
+        git(&origin, &add);
+        git(
+            &origin,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "sub"],
+        );
+        let clone = dir.join("sub-theme");
+        let recurse = [&file[..], &["clone", "--quiet", "--recurse-submodules"]].concat();
+        let recurse = [&recurse[..], &[origin.to_str().unwrap(), "sub-theme"]].concat();
+        git(dir, &recurse);
+        let sub = clone.join("backgrounds/pack.png");
+        (origin, pack, clone, sub)
+    }
+
+    /// Have the repository checked out at `repo` ignore `name`.
+    fn ignore_in(repo: &Path, name: &str) {
+        let out = std::process::Command::new("git")
+            .args(["-C", repo.to_str().unwrap()])
+            .args(["rev-parse", "--git-path", "info/exclude"])
+            .output()
+            .expect("git");
+        let exclude = repo.join(String::from_utf8_lossy(&out.stdout).trim());
+        std::fs::create_dir_all(exclude.parent().unwrap()).expect("mkdir");
+        std::fs::write(exclude, format!("{name}\n")).expect("write");
+    }
+
     #[test]
     fn an_update_never_replaces_a_populated_submodule_with_a_file() {
         use crate::reload::ProcessExecutor;
         let exec = ProcessExecutor;
-        let file = ["-c", "protocol.file.allow=always"];
         for ignored in [false, true] {
             let dir = tempfile::tempdir().expect("tempdir");
-            let (origin, _) = clone_behind(dir.path());
-            let pack = dir.path().join("pack");
-            std::fs::create_dir_all(&pack).expect("mkdir");
-            std::fs::write(pack.join("a.png"), "a").expect("write");
-            git(&pack, &["init", "--quiet"]);
-            git(&pack, &["add", "-A"]);
-            git(&pack, &["commit", "--quiet", "--no-gpg-sign", "-m", "pack"]);
-            let add = [&file[..], &["submodule", "add", "--quiet"]].concat();
-            let add = [&add[..], &[pack.to_str().unwrap(), "backgrounds/pack.png"]].concat();
-            git(&origin, &add);
-            git(
-                &origin,
-                &["commit", "--quiet", "--no-gpg-sign", "-m", "sub"],
-            );
-            let clone = dir.path().join("sub-theme");
-            let recurse = [&file[..], &["clone", "--quiet", "--recurse-submodules"]].concat();
-            let recurse = [&recurse[..], &[origin.to_str().unwrap(), "sub-theme"]].concat();
-            git(dir.path(), &recurse);
-            let sub = clone.join("backgrounds/pack.png");
+            let (origin, _, clone, sub) = theme_with_submodule(dir.path());
             let mine = sub.join("mine.png");
             std::fs::write(&mine, "mine").expect("write");
             if ignored {
-                let out = std::process::Command::new("git")
-                    .args([
-                        "-C",
-                        sub.to_str().unwrap(),
-                        "rev-parse",
-                        "--git-path",
-                        "info/exclude",
-                    ])
-                    .output()
-                    .expect("git");
-                let exclude = sub.join(String::from_utf8_lossy(&out.stdout).trim());
-                std::fs::create_dir_all(exclude.parent().unwrap()).expect("mkdir");
-                std::fs::write(exclude, "mine.png\n").expect("write");
+                ignore_in(&sub, "mine.png");
             }
             commit_in(
                 &origin,
@@ -969,6 +980,44 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&mine).expect("read"), "mine");
             assert_eq!(head(&clone), from);
         }
+    }
+
+    #[test]
+    fn an_update_leaves_submodules_alone_even_when_git_is_set_to_recurse() {
+        use crate::reload::ProcessExecutor;
+        let exec = ProcessExecutor;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (origin, pack, clone, sub) = theme_with_submodule(dir.path());
+        git(&clone, &["config", "submodule.recurse", "true"]);
+        let pinned = head(&sub);
+        let mine = sub.join("b.png");
+        std::fs::write(&mine, "mine").expect("write");
+        ignore_in(&sub, "b.png");
+        std::fs::write(pack.join("b.png"), "theirs").expect("write");
+        git(&pack, &["add", "-A"]);
+        git(&pack, &["commit", "--quiet", "--no-gpg-sign", "-m", "b"]);
+        let bump = [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--quiet",
+        ];
+        git(
+            &origin,
+            &[&bump[..], &["--remote", "backgrounds/pack.png"]].concat(),
+        );
+        git(
+            &origin,
+            &["commit", "--quiet", "--no-gpg-sign", "-am", "bump"],
+        );
+
+        let candidate = staged(update_from_git(&exec, &clone, None).expect("update"));
+        let result = candidate.publish(&exec);
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(std::fs::read_to_string(&mine).expect("read"), "mine");
+        assert_eq!(head(&sub), pinned);
     }
 
     #[test]
