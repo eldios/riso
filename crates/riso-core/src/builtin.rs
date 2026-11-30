@@ -68,10 +68,6 @@ pub const TEMPLATES: &[Builtin] = &[
         source: include_str!("../templates/helix.toml.tpl"),
     },
     Builtin {
-        name: "hyprland.conf",
-        source: include_str!("../templates/hyprland.conf.tpl"),
-    },
-    Builtin {
         name: "hyprland.lua",
         source: include_str!("../templates/hyprland.lua.tpl"),
     },
@@ -151,24 +147,6 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join("\n")
             );
-        }
-    }
-
-    #[test]
-    fn the_hyprlang_one_colors_window_and_group_borders() {
-        let source = TEMPLATES
-            .iter()
-            .find(|b| b.name == "hyprland.conf")
-            .expect("hyprland.conf is built in")
-            .source;
-        let rendered = template::render(source, &palette());
-        for line in [
-            "col.active_border = rgb(7aa2f7)",
-            "col.inactive_border = rgba(595959aa)",
-            "col.border_active = rgb(7aa2f7)",
-            "col.border_inactive = rgba(595959aa)",
-        ] {
-            assert!(rendered.contains(line), "{line} missing from:\n{rendered}");
         }
     }
 

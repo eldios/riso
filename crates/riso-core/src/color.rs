@@ -106,23 +106,6 @@ pub fn to_shell_hex(value: &str) -> String {
     value.to_owned()
 }
 
-/// A color as hyprlang reads it, which has no `#` spelling: `#rrggbb`
-/// becomes `rgb(rrggbb)` and `#rrggbbaa` becomes `rgba(rrggbbaa)`.
-///
-/// Every other spelling is returned unchanged, like `to_shell_hex` does.
-pub fn to_hyprlang(value: &str) -> String {
-    let value = value.trim();
-    match value.strip_prefix('#') {
-        Some(body) if body.chars().all(|c| c.is_ascii_hexdigit()) && body.len() == 6 => {
-            format!("rgb({body})")
-        }
-        Some(body) if body.chars().all(|c| c.is_ascii_hexdigit()) && body.len() == 8 => {
-            format!("rgba({body})")
-        }
-        _ => value.to_owned(),
-    }
-}
-
 /// Inner text of an `rgb(...)` or `rgba(...)` call, case-insensitively.
 fn strip_rgb_call(value: &str) -> Option<&str> {
     let open = value.find('(')?;
@@ -241,15 +224,5 @@ mod tests {
         assert_eq!(to_shell_hex("rgb(999,0,0)"), "#ff0000");
         // Anything unrecognized survives untouched.
         assert_eq!(to_shell_hex("teal"), "teal");
-    }
-
-    #[test]
-    fn spells_hex_colors_the_way_hyprlang_reads_them() {
-        assert_eq!(to_hyprlang("#7aa2f7"), "rgb(7aa2f7)");
-        assert_eq!(to_hyprlang("#7AA2F7CC"), "rgba(7AA2F7CC)");
-        // What hyprlang already reads, and what is unrecognized, stays as is.
-        for kept in ["rgba(33ccffee)", "rgb(122,162,247)", "0xee33ccff", "teal"] {
-            assert_eq!(to_hyprlang(kept), kept);
-        }
     }
 }

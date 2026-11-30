@@ -15,12 +15,7 @@ use crate::gradient;
 use crate::palette::Palette;
 
 const MIX_FUNCTIONS: &[&str] = &["mix", "mix_strip", "mix_rgb"];
-const GRADIENT_FUNCTIONS: &[&str] = &[
-    "hypr_gradient",
-    "hyprlang_gradient",
-    "gradient_start",
-    "shell_gradient",
-];
+const GRADIENT_FUNCTIONS: &[&str] = &["hypr_gradient", "gradient_start", "shell_gradient"];
 
 /// Replace every recognized token in `template`.
 pub fn render(template: &str, palette: &Palette) -> String {
@@ -126,7 +121,6 @@ fn apply_gradient(parts: &[&str], palette: &Palette) -> Option<String> {
 
     Some(match function {
         "hypr_gradient" => gradient::hypr(palette, reference, &fallback),
-        "hyprlang_gradient" => gradient::hyprlang(palette, reference, &fallback),
         "gradient_start" => gradient::start(palette, reference, &fallback),
         _ => gradient::shell(palette, reference, &fallback),
     })
@@ -264,10 +258,6 @@ mod tests {
             "{ colors = { \"rgba(33ccffee)\", \"rgba(00ff99ee)\" }, angle = 45 }"
         );
         assert_eq!(render_str("{{ shell_gradient accent }}"), "#7aa2f7");
-        assert_eq!(
-            render_str("{{ hyprlang_gradient fancy accent }}"),
-            "rgba(33ccffee) rgba(00ff99ee) 45deg"
-        );
         assert_eq!(render_str("{{ gradient_start fancy accent }}"), "#33ccff");
     }
 

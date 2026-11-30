@@ -37,7 +37,6 @@ install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_datadir}/doc/%{name}/READM
 - validate no longer warns about a missing licence when the theme has one under another accepted name
 - the Nix package builds again: its tests get the curl they call
 - a background command that plays videos gets an image's loop from backgrounds/loops/ in its place
-- theme set renders hyprland.conf with the theme's border colors for hyprlang configs, read by Hyprland before 0.57
 - validate no longer warns about file or theme size
 - catalog entries are checked before they reach git, curl or the disk, and validation no longer reads videos into memory
 - restore and uninstall never lose an original: an unreadable registry stops them, and copies no longer collide

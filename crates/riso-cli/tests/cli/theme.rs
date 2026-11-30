@@ -123,7 +123,7 @@ fn an_ambiguous_loose_name_is_refused() {
 }
 
 #[test]
-fn theme_set_generates_hyprland_conf_beside_the_theme_and_leaves_the_users_alone() {
+fn theme_set_writes_no_hyprland_conf_and_leaves_the_users_alone() {
     let sb = Sandbox::new();
     sb.theme("tokyo-night");
     let mine = sb.write(
@@ -134,12 +134,8 @@ fn theme_set_generates_hyprland_conf_beside_the_theme_and_leaves_the_users_alone
     let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
     assert!(run.status.success(), "stderr: {}", err(&run));
 
-    let generated = std::fs::read_to_string(sb.state().join("current/theme/hyprland.conf"))
-        .expect("hyprland.conf generated");
-    assert!(
-        generated.contains("col.active_border = rgb(7aa2f7)"),
-        "{generated}"
-    );
+    assert!(!sb.state().join("current/theme/hyprland.conf").exists());
+    assert!(sb.state().join("current/theme/hyprland.lua").is_file());
     assert_eq!(
         std::fs::read_to_string(mine).expect("read"),
         "general {\n    border_size = 3\n}\n"
