@@ -38,6 +38,10 @@ pub enum CatalogError {
     LocalChanges(PathBuf),
     #[error("'{0}' is not tracked by the theme's repository and the update would overwrite it; move it away to update")]
     Untracked(PathBuf),
+    #[error(
+        "'{0}' is a submodule checkout the update would replace with a file; remove it to update"
+    )]
+    Submodule(PathBuf),
     #[error("'{0}' was installed by a package manager and is read-only to riso")]
     ReadOnly(PathBuf),
     #[error(transparent)]
@@ -498,9 +502,9 @@ impl Candidate {
         ensure_unedited(&git, &self.theme_dir)?;
         let paths = |args: &[&str]| exec.capture_bytes("git", &in_dir(&self.theme_dir, args));
         let tracked = paths(&["ls-files", "-z"])?;
-        let incoming = paths(&["ls-tree", "-r", "-z", "--name-only", &self.to])?;
-        if let Some(path) = in_the_way(&self.theme_dir, &tracked, &incoming) {
-            return Err(CatalogError::Untracked(path));
+        let incoming = paths(&["ls-tree", "-r", "-z", &self.to])?;
+        if let Some(conflict) = in_the_way(&self.theme_dir, &tracked, &incoming) {
+            return Err(conflict);
         }
         if self.pinned {
             git(&["checkout", "--quiet", &self.to])?;
@@ -514,12 +518,15 @@ impl Candidate {
 /// The first file on disk that git does not track and that the incoming
 /// revision would overwrite or delete: at one of its paths, at a parent
 /// directory of one, or inside a directory that gives way to one of its files.
-/// Ignored files count, since git would overwrite them too.
+/// Ignored files count, since git would overwrite them too. A populated
+/// submodule the revision replaces with a file is in the way as a whole:
+/// git removes its checkout, local files included.
 ///
-/// Paths stay bytes from git's output to the filesystem: they need not be UTF-8.
-fn in_the_way(theme_dir: &Path, tracked: &[u8], incoming: &[u8]) -> Option<PathBuf> {
+/// `incoming` is `git ls-tree -r -z` output. Paths stay bytes from git's
+/// output to the filesystem: they need not be UTF-8.
+fn in_the_way(theme_dir: &Path, tracked: &[u8], incoming: &[u8]) -> Option<CatalogError> {
     let tracked: std::collections::HashSet<&[u8]> = entries(tracked).collect();
-    for path in entries(incoming) {
+    for (is_gitlink, path) in entries(incoming).filter_map(tree_entry) {
         let ends = path
             .iter()
             .enumerate()
@@ -528,19 +535,24 @@ fn in_the_way(theme_dir: &Path, tracked: &[u8], incoming: &[u8]) -> Option<PathB
             .chain(std::iter::once(path.len()));
         for end in ends {
             let prefix = &path[..end];
+            let is_leaf = end == path.len();
+            let on_disk = theme_dir.join(os_path(prefix));
             if tracked.contains(prefix) {
+                // Only a submodule's checkout is a tracked path that is a directory.
+                if is_leaf && !is_gitlink && is_populated_dir(&on_disk) {
+                    return Some(CatalogError::Submodule(on_disk));
+                }
                 continue;
             }
-            let on_disk = theme_dir.join(os_path(prefix));
             let Ok(meta) = std::fs::symlink_metadata(&on_disk) else {
                 break;
             };
             if !meta.is_dir() {
-                return Some(on_disk);
+                return Some(CatalogError::Untracked(on_disk));
             }
-            if end == path.len() {
+            if is_leaf {
                 if let Some(found) = untracked_under(theme_dir, prefix, &tracked) {
-                    return Some(found);
+                    return Some(CatalogError::Untracked(found));
                 }
             }
         }
@@ -551,6 +563,19 @@ fn in_the_way(theme_dir: &Path, tracked: &[u8], incoming: &[u8]) -> Option<PathB
 /// The NUL-separated paths of `git ... -z` output.
 fn entries(output: &[u8]) -> impl Iterator<Item = &[u8]> {
     output.split(|b| *b == 0).filter(|p| !p.is_empty())
+}
+
+/// Whether an `ls-tree` entry, `<mode> <type> <object>\t<path>`, is a
+/// submodule, and its path.
+fn tree_entry(entry: &[u8]) -> Option<(bool, &[u8])> {
+    let tab = entry.iter().position(|b| *b == b'\t')?;
+    Some((entry.starts_with(b"160000 "), &entry[tab + 1..]))
+}
+
+/// A real directory with anything in it; not one a symlink points to.
+fn is_populated_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+        && std::fs::read_dir(path).map_or(true, |mut listing| listing.next().is_some())
 }
 
 fn os_path(bytes: &[u8]) -> &Path {
@@ -885,6 +910,68 @@ mod tests {
     }
 
     #[test]
+    fn an_update_never_replaces_a_populated_submodule_with_a_file() {
+        use crate::reload::ProcessExecutor;
+        let exec = ProcessExecutor;
+        let file = ["-c", "protocol.file.allow=always"];
+        for ignored in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (origin, _) = clone_behind(dir.path());
+            let pack = dir.path().join("pack");
+            std::fs::create_dir_all(&pack).expect("mkdir");
+            std::fs::write(pack.join("a.png"), "a").expect("write");
+            git(&pack, &["init", "--quiet"]);
+            git(&pack, &["add", "-A"]);
+            git(&pack, &["commit", "--quiet", "--no-gpg-sign", "-m", "pack"]);
+            let add = [&file[..], &["submodule", "add", "--quiet"]].concat();
+            let add = [&add[..], &[pack.to_str().unwrap(), "backgrounds/pack.png"]].concat();
+            git(&origin, &add);
+            git(
+                &origin,
+                &["commit", "--quiet", "--no-gpg-sign", "-m", "sub"],
+            );
+            let clone = dir.path().join("sub-theme");
+            let recurse = [&file[..], &["clone", "--quiet", "--recurse-submodules"]].concat();
+            let recurse = [&recurse[..], &[origin.to_str().unwrap(), "sub-theme"]].concat();
+            git(dir.path(), &recurse);
+            let sub = clone.join("backgrounds/pack.png");
+            let mine = sub.join("mine.png");
+            std::fs::write(&mine, "mine").expect("write");
+            if ignored {
+                let out = std::process::Command::new("git")
+                    .args([
+                        "-C",
+                        sub.to_str().unwrap(),
+                        "rev-parse",
+                        "--git-path",
+                        "info/exclude",
+                    ])
+                    .output()
+                    .expect("git");
+                let exclude = sub.join(String::from_utf8_lossy(&out.stdout).trim());
+                std::fs::create_dir_all(exclude.parent().unwrap()).expect("mkdir");
+                std::fs::write(exclude, "mine.png\n").expect("write");
+            }
+            commit_in(
+                &origin,
+                &["backgrounds/pack.png"],
+                &[(Path::new("backgrounds/pack.png"), "theirs")],
+            );
+
+            let candidate = staged(update_from_git(&exec, &clone, None).expect("update"));
+            let from = candidate.from.clone();
+            let result = candidate.publish(&exec);
+
+            assert!(
+                matches!(&result, Err(CatalogError::Submodule(path)) if *path == sub),
+                "ignored={ignored}: {result:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&mine).expect("read"), "mine");
+            assert_eq!(head(&clone), from);
+        }
+    }
+
+    #[test]
     fn an_update_never_overwrites_a_local_file_whose_name_is_not_utf8() {
         use crate::reload::ProcessExecutor;
         use std::os::unix::ffi::OsStrExt;
@@ -916,16 +1003,29 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("backgrounds"), "a file").expect("write");
         std::fs::create_dir_all(dir.path().join("kept")).expect("mkdir");
-        let incoming = b"colors.toml\0backgrounds/1.png\0kept/a.png\0";
+        let incoming = b"100644 blob 1\tcolors.toml\x00100644 blob 2\tbackgrounds/1.png\x00\
+                         100644 blob 3\tkept/a.png\0";
 
-        assert_eq!(
+        assert!(matches!(
             in_the_way(dir.path(), b"colors.toml\0", incoming),
-            Some(dir.path().join("backgrounds"))
-        );
-        assert_eq!(
-            in_the_way(dir.path(), b"colors.toml\0backgrounds\0", incoming),
-            None
-        );
+            Some(CatalogError::Untracked(path)) if path == dir.path().join("backgrounds")
+        ));
+        assert!(in_the_way(dir.path(), b"colors.toml\0backgrounds\0", incoming).is_none());
+    }
+
+    #[test]
+    fn a_submodule_that_stays_one_is_not_in_the_way() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("pack")).expect("mkdir");
+        std::fs::write(dir.path().join("pack/mine.png"), "mine").expect("write");
+
+        let kept = b"160000 commit 1\tpack\0";
+        assert!(in_the_way(dir.path(), b"pack\0", kept).is_none());
+        let replaced = b"100644 blob 1\tpack\0";
+        assert!(matches!(
+            in_the_way(dir.path(), b"pack\0", replaced),
+            Some(CatalogError::Submodule(path)) if path == dir.path().join("pack")
+        ));
     }
 
     #[test]
