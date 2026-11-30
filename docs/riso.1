@@ -71,7 +71,8 @@ the theme, and the theme moves to it only once it passed: an update that
 fails it never reaches
 .BR "theme set" .
 A theme with local changes to its files is left alone, and so is one with
-a file git does not track where the new revision puts one, and a pinned
+a file git does not track where the new revision puts one or inside a
+directory it replaces with a file, and a pinned
 theme the catalog has no entry for or cannot be reached about; all count
 as failed updates. Every installed theme,
 moved or not, is checked again, and the files it carries that only

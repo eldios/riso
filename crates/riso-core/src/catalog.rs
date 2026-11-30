@@ -394,14 +394,16 @@ pub struct Candidate {
 /// Run git inside `dir`.
 fn git_in<'a>(
     exec: &'a dyn Executor,
-    dir: &Path,
+    dir: &'a Path,
 ) -> impl Fn(&[&str]) -> Result<String, ReloadError> + 'a {
-    let dir = dir.to_string_lossy().into_owned();
-    move |args: &[&str]| {
-        let mut full = vec!["-C".to_owned(), dir.clone()];
-        full.extend(args.iter().map(|a| (*a).to_owned()));
-        exec.capture("git", &full)
-    }
+    move |args: &[&str]| exec.capture("git", &in_dir(dir, args))
+}
+
+/// Git's arguments to run `args` inside `dir`.
+fn in_dir(dir: &Path, args: &[&str]) -> Vec<String> {
+    let mut full = vec!["-C".to_owned(), dir.to_string_lossy().into_owned()];
+    full.extend(args.iter().map(|a| (*a).to_owned()));
+    full
 }
 
 /// Refuse a clone whose tracked files were edited by hand: moving the
@@ -494,8 +496,9 @@ impl Candidate {
     fn move_theme(&self, exec: &dyn Executor) -> Result<(), CatalogError> {
         let git = git_in(exec, &self.theme_dir);
         ensure_unedited(&git, &self.theme_dir)?;
-        let tracked = git(&["ls-files", "-z"])?;
-        let incoming = git(&["ls-tree", "-r", "-z", "--name-only", &self.to])?;
+        let paths = |args: &[&str]| exec.capture_bytes("git", &in_dir(&self.theme_dir, args));
+        let tracked = paths(&["ls-files", "-z"])?;
+        let incoming = paths(&["ls-tree", "-r", "-z", "--name-only", &self.to])?;
         if let Some(path) = in_the_way(&self.theme_dir, &tracked, &incoming) {
             return Err(CatalogError::Untracked(path));
         }
@@ -509,36 +512,76 @@ impl Candidate {
 }
 
 /// The first file on disk that git does not track and that the incoming
-/// revision would overwrite: at one of its paths, or at a parent directory
-/// of one. Ignored files count, since git would overwrite them too.
-fn in_the_way(theme_dir: &Path, tracked: &str, incoming: &str) -> Option<PathBuf> {
-    let tracked: std::collections::HashSet<&str> =
-        tracked.split('\0').filter(|p| !p.is_empty()).collect();
-    let holds_tracked = |dir: &str| tracked.iter().any(|p| p.starts_with(&format!("{dir}/")));
-
-    for path in incoming.split('\0').filter(|p| !p.is_empty()) {
-        let mut prefix = String::new();
-        for (i, part) in path.split('/').enumerate() {
-            if i > 0 {
-                prefix.push('/');
-            }
-            prefix.push_str(part);
-            if tracked.contains(prefix.as_str()) {
+/// revision would overwrite or delete: at one of its paths, at a parent
+/// directory of one, or inside a directory that gives way to one of its files.
+/// Ignored files count, since git would overwrite them too.
+///
+/// Paths stay bytes from git's output to the filesystem: they need not be UTF-8.
+fn in_the_way(theme_dir: &Path, tracked: &[u8], incoming: &[u8]) -> Option<PathBuf> {
+    let tracked: std::collections::HashSet<&[u8]> = entries(tracked).collect();
+    for path in entries(incoming) {
+        let ends = path
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'/')
+            .map(|(i, _)| i)
+            .chain(std::iter::once(path.len()));
+        for end in ends {
+            let prefix = &path[..end];
+            if tracked.contains(prefix) {
                 continue;
             }
-            let on_disk = theme_dir.join(&prefix);
+            let on_disk = theme_dir.join(os_path(prefix));
             let Ok(meta) = std::fs::symlink_metadata(&on_disk) else {
                 break;
             };
-            let is_leaf = prefix.len() == path.len();
-            let occupied = if meta.is_dir() {
-                is_leaf && !holds_tracked(&prefix)
-            } else {
-                true
-            };
-            if occupied {
+            if !meta.is_dir() {
                 return Some(on_disk);
             }
+            if end == path.len() {
+                if let Some(found) = untracked_under(theme_dir, prefix, &tracked) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The NUL-separated paths of `git ... -z` output.
+fn entries(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    output.split(|b| *b == 0).filter(|p| !p.is_empty())
+}
+
+fn os_path(bytes: &[u8]) -> &Path {
+    use std::os::unix::ffi::OsStrExt;
+    Path::new(std::ffi::OsStr::from_bytes(bytes))
+}
+
+/// The first file below the directory `rel` that git does not track. A
+/// directory that cannot be read counts as one: its contents are unknown.
+fn untracked_under(
+    theme_dir: &Path,
+    rel: &[u8],
+    tracked: &std::collections::HashSet<&[u8]>,
+) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = theme_dir.join(os_path(rel));
+    let Ok(listing) = std::fs::read_dir(&dir) else {
+        return Some(dir);
+    };
+    for entry in listing {
+        let Ok(entry) = entry else {
+            return Some(dir);
+        };
+        let child = [rel, b"/", entry.file_name().as_bytes()].concat();
+        let found = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => untracked_under(theme_dir, &child, tracked),
+            Ok(_) if tracked.contains(child.as_slice()) => None,
+            _ => Some(entry.path()),
+        };
+        if found.is_some() {
+            return found;
         }
     }
     None
@@ -783,19 +826,104 @@ mod tests {
         }
     }
 
+    /// Commit `files` in `origin` after removing `gone`.
+    fn commit_in(origin: &Path, gone: &[&str], files: &[(&Path, &str)]) {
+        for path in gone {
+            git(origin, &["rm", "-r", "--quiet", path]);
+        }
+        for (path, body) in files {
+            let path = origin.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
+            std::fs::write(path, body).expect("write");
+        }
+        git(origin, &["add", "-A"]);
+        git(
+            origin,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "next"],
+        );
+    }
+
+    #[test]
+    fn an_update_never_deletes_local_files_in_a_directory_that_becomes_a_file() {
+        use crate::reload::ProcessExecutor;
+        let exec = ProcessExecutor;
+        for ignored in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (origin, _) = clone_behind(dir.path());
+            commit_in(
+                &origin,
+                &[],
+                &[(Path::new("backgrounds/pack.png/a.png"), "a")],
+            );
+            let clone = dir.path().join("pack-theme");
+            git(
+                dir.path(),
+                &["clone", "--quiet", origin.to_str().unwrap(), "pack-theme"],
+            );
+            let mine = clone.join("backgrounds/pack.png/mine.png");
+            std::fs::write(&mine, "mine").expect("write");
+            if ignored {
+                std::fs::write(clone.join(".git/info/exclude"), "mine.png\n").expect("write");
+            }
+            commit_in(
+                &origin,
+                &["backgrounds/pack.png"],
+                &[(Path::new("backgrounds/pack.png"), "theirs")],
+            );
+
+            let candidate = staged(update_from_git(&exec, &clone, None).expect("update"));
+            let from = candidate.from.clone();
+            let result = candidate.publish(&exec);
+
+            assert!(
+                matches!(&result, Err(CatalogError::Untracked(path)) if *path == mine),
+                "ignored={ignored}: {result:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&mine).expect("read"), "mine");
+            assert_eq!(head(&clone), from);
+        }
+    }
+
+    #[test]
+    fn an_update_never_overwrites_a_local_file_whose_name_is_not_utf8() {
+        use crate::reload::ProcessExecutor;
+        use std::os::unix::ffi::OsStrExt;
+        let exec = ProcessExecutor;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (origin, clone) = clone_behind(dir.path());
+        let name = Path::new(std::ffi::OsStr::from_bytes(b"backgrounds/x\xff.png"));
+        commit_in(&origin, &[], &[(name, "theirs")]);
+        std::fs::create_dir_all(clone.join("backgrounds")).expect("mkdir");
+        std::fs::write(clone.join(name), "mine").expect("write");
+
+        let candidate = staged(update_from_git(&exec, &clone, None).expect("update"));
+        let from = candidate.from.clone();
+        let result = candidate.publish(&exec);
+
+        assert!(
+            matches!(&result, Err(CatalogError::Untracked(path)) if *path == clone.join(name)),
+            "{result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(clone.join(name)).expect("read"),
+            "mine"
+        );
+        assert_eq!(head(&clone), from);
+    }
+
     #[test]
     fn a_file_where_the_update_needs_a_directory_is_in_the_way() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("backgrounds"), "a file").expect("write");
         std::fs::create_dir_all(dir.path().join("kept")).expect("mkdir");
-        let incoming = "colors.toml\0backgrounds/1.png\0kept/a.png\0";
+        let incoming = b"colors.toml\0backgrounds/1.png\0kept/a.png\0";
 
         assert_eq!(
-            in_the_way(dir.path(), "colors.toml\0", incoming),
+            in_the_way(dir.path(), b"colors.toml\0", incoming),
             Some(dir.path().join("backgrounds"))
         );
         assert_eq!(
-            in_the_way(dir.path(), "colors.toml\0backgrounds\0", incoming),
+            in_the_way(dir.path(), b"colors.toml\0backgrounds\0", incoming),
             None
         );
     }
