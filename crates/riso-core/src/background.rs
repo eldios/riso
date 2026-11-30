@@ -105,15 +105,48 @@ pub enum ModeError {
 /// A value riso did not write is an error rather than a silent `fill`, so
 /// a hand edit gone wrong is heard about.
 pub fn mode(state: &Path) -> Result<Mode, ModeError> {
-    let path = state.join(MODE_FILE);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Mode::default()),
-        Err(e) => return Err(IoError::Read(path, e).into()),
+    Ok(recorded(state)?.0)
+}
+
+/// The mode on record and whether it still has to reach the desktop.
+///
+/// A pending mark names the mode the user asked for, which wins over the
+/// mode file: writing the mark is what records a change, so riso stopping
+/// before the mode file is written loses nothing. A blank mark leaves the
+/// mode to the mode file.
+fn recorded(state: &Path) -> Result<(Mode, bool), ModeError> {
+    let pending = state.join(MODE_PENDING_FILE);
+    let Some(text) = read_if_present(&pending)? else {
+        return Ok((mode_file(state)?, false));
     };
+    match parse_mode(&pending, &text)? {
+        Some(mode) => Ok((mode, true)),
+        None => Ok((mode_file(state)?, true)),
+    }
+}
+
+/// The mode in the mode file, `fill` when it is absent or blank.
+fn mode_file(state: &Path) -> Result<Mode, ModeError> {
+    let path = state.join(MODE_FILE);
+    let text = read_if_present(&path)?.unwrap_or_default();
+    Ok(parse_mode(&path, &text)?.unwrap_or_default())
+}
+
+/// The mode named in `text`, read from `path`; `None` when it is blank.
+fn parse_mode(path: &Path, text: &str) -> Result<Option<Mode>, ModeError> {
     match text.trim() {
-        "" => Ok(Mode::default()),
-        name => Mode::from_name(name).ok_or_else(|| ModeError::Unknown(path, name.to_owned())),
+        "" => Ok(None),
+        name => Mode::from_name(name)
+            .map(Some)
+            .ok_or_else(|| ModeError::Unknown(path.into(), name.to_owned())),
+    }
+}
+
+fn read_if_present(path: &Path) -> Result<Option<String>, IoError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(IoError::Read(path.into(), e)),
     }
 }
 
@@ -122,14 +155,15 @@ fn set_mode(state: &Path, mode: Mode) -> Result<(), IoError> {
     crate::atomic::write_atomic(&state.join(MODE_FILE), &format!("{}\n", mode.name()))
 }
 
-/// Present while the recorded mode has not reached the desktop's own
-/// wallpaper drawing: set with `--no-reload`, with no Noctalia running, or
-/// refused by one.
+/// Present, naming the mode, while the recorded mode has not reached the
+/// desktop's own wallpaper drawing: set with `--no-reload`, with no
+/// Noctalia running, or refused by one.
 const MODE_PENDING_FILE: &str = "current/background.mode.pending";
 
-/// Held while the mode is recorded, or read and drawn with. Without it a
-/// redraw finishing late could mark a newer mode delivered, or draw with an
-/// older one after it.
+/// Held while the mode is recorded, or read and handed to the desktop.
+/// Without it a delivery finishing late could mark a newer mode delivered.
+/// The painter runs after it is released: a `background-command` may run
+/// riso itself.
 const MODE_LOCK_FILE: &str = "current/background.mode.lock";
 
 /// What draws the wallpaper on a redraw: the desktop, and the user's own
@@ -159,17 +193,17 @@ impl Redrawn {
 }
 
 /// Record `mode` and, when `to` is given, draw the wallpaper with it.
-///
-/// The pending mark is written before the mode, so an interruption between
-/// the two leaves the older mode pending rather than the new one taken for
-/// delivered. Only a failure to record is an error here.
+/// Only a failure to record is an error here.
 pub fn change_mode(state: &Path, mode: Mode, to: Option<Redraw>) -> Result<Redrawn, IoError> {
-    let _lock = lock_mode(state)?;
-    set_mode_pending(state, true)?;
+    let lock = lock_mode(state)?;
+    set_mode_pending(state, Some(mode))?;
     set_mode(state, mode)?;
-    Ok(to
-        .map(|to| draw_locked(state, mode, true, &to))
-        .unwrap_or_default())
+    let Some(to) = to else {
+        return Ok(Redrawn::default());
+    };
+    let mode_error = deliver_locked(to.desktop, to.exec, state, mode).err();
+    drop(lock);
+    Ok(paint(mode, mode_error, &to))
 }
 
 /// Draw the wallpaper with the mode on record, handing it to the desktop
@@ -177,27 +211,25 @@ pub fn change_mode(state: &Path, mode: Mode, to: Option<Redraw>) -> Result<Redra
 /// its own, so riso hands it one only when the user asked for a change.
 ///
 /// The mode is read once, under the lock, so the desktop and the painter
-/// get the same one and a change recorded meanwhile waits for this redraw.
+/// get the same one.
 pub fn redraw(state: &Path, to: &Redraw) -> Redrawn {
-    let _lock = match lock_mode(state) {
+    let lock = match lock_mode(state) {
         Ok(lock) => lock,
         Err(e) => return Redrawn::failed(e.into()),
     };
-    match mode(state) {
-        Ok(mode) => {
-            let pending = state.join(MODE_PENDING_FILE).exists();
-            draw_locked(state, mode, pending, to)
-        }
-        Err(e) => Redrawn::failed(e),
-    }
-}
-
-/// Hand `mode` to the desktop when `pending`, then to the painter. The
-/// caller holds the mode lock.
-fn draw_locked(state: &Path, mode: Mode, pending: bool, to: &Redraw) -> Redrawn {
+    let (mode, pending) = match recorded(state) {
+        Ok(recorded) => recorded,
+        Err(e) => return Redrawn::failed(e),
+    };
     let mode_error = pending
         .then(|| deliver_locked(to.desktop, to.exec, state, mode).err())
         .flatten();
+    drop(lock);
+    paint(mode, mode_error, to)
+}
+
+/// Hand `mode` to the painter, once the mode lock is released.
+fn paint(mode: Mode, mode_error: Option<ModeError>, to: &Redraw) -> Redrawn {
     let painter_error = to
         .painter
         .and_then(|(painter, image)| painter.paint(to.exec, image, mode).err());
@@ -208,7 +240,7 @@ fn draw_locked(state: &Path, mode: Mode, pending: bool, to: &Redraw) -> Redrawn 
 }
 
 /// Hand `desktop` the mode, clearing the pending mark only once it is
-/// confirmed. The caller holds the mode lock.
+/// confirmed and the mode file holds it. The caller holds the mode lock.
 fn deliver_locked(
     desktop: Desktop,
     exec: &dyn Executor,
@@ -216,7 +248,8 @@ fn deliver_locked(
     mode: Mode,
 ) -> Result<(), ModeError> {
     if desktop.set_background_mode(exec, mode)? == ModeDelivery::Delivered {
-        set_mode_pending(state, false)?;
+        set_mode(state, mode)?;
+        set_mode_pending(state, None)?;
     }
     Ok(())
 }
@@ -237,11 +270,11 @@ fn lock_mode(state: &Path) -> Result<std::fs::File, IoError> {
     Ok(file)
 }
 
-/// Record whether the mode on record still has to reach the desktop.
-fn set_mode_pending(state: &Path, pending: bool) -> Result<(), IoError> {
+/// Record the mode that still has to reach the desktop, or that none does.
+fn set_mode_pending(state: &Path, pending: Option<Mode>) -> Result<(), IoError> {
     let path = state.join(MODE_PENDING_FILE);
-    if pending {
-        return crate::atomic::write_atomic(&path, "");
+    if let Some(mode) = pending {
+        return crate::atomic::write_atomic(&path, &format!("{}\n", mode.name()));
     }
     match std::fs::remove_file(&path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(IoError::Write(path, e)),
@@ -592,13 +625,77 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_is_pending_before_it_is_on_record() {
+    fn a_change_stopped_before_the_mode_file_keeps_the_mode_asked_for() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // A directory in the mode file's place makes recording it fail,
-        // which stands for riso stopping between the two writes.
+        // A directory in the mode file's place makes writing it fail,
+        // which stands for riso stopping right after the pending mark.
         std::fs::create_dir_all(dir.path().join(MODE_FILE)).expect("mkdir");
-        change_mode(dir.path(), Mode::Fit, None).expect_err("mode not recorded");
-        assert!(dir.path().join(MODE_PENDING_FILE).exists());
+        change_mode(dir.path(), Mode::Fit, None).expect_err("mode file not written");
+        assert_eq!(recorded(dir.path()).expect("mode"), (Mode::Fit, true));
+
+        std::fs::remove_dir(dir.path().join(MODE_FILE)).expect("rmdir");
+        let recorder = crate::reload::RecordingExecutor::default();
+        recorder.will_output(&["ok\n"]);
+        assert!(redraw_desktop(&recorder, dir.path()).mode_error.is_none());
+        assert_eq!(
+            recorder.calls(),
+            ["noctalia msg config-set wallpaper.fill_mode \"fit\""]
+        );
+        assert_eq!(recorded(dir.path()).expect("mode"), (Mode::Fit, false));
+    }
+
+    #[test]
+    fn a_blank_pending_mark_leaves_the_mode_to_the_mode_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("current")).expect("mkdir");
+        std::fs::write(dir.path().join(MODE_FILE), "center\n").expect("write");
+        std::fs::write(dir.path().join(MODE_PENDING_FILE), "").expect("write");
+        assert_eq!(recorded(dir.path()).expect("mode"), (Mode::Center, true));
+    }
+
+    /// A painter that runs riso itself to record a mode on the same state.
+    struct Nested<'a> {
+        state: &'a Path,
+    }
+
+    impl Executor for Nested<'_> {
+        fn run(&self, _: &str, _: &[String]) -> Result<(), ReloadError> {
+            let state = self.state.to_path_buf();
+            let nested = std::thread::spawn(move || change_mode(&state, Mode::Fit, None));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !nested.is_finished() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the nested riso waits on a lock its parent holds"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            nested.join().expect("thread").expect("nested recorded");
+            Ok(())
+        }
+        fn capture(&self, _: &str, _: &[String]) -> Result<String, ReloadError> {
+            Ok("ok\n".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_painter_may_run_riso_on_the_same_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exec = Nested { state: dir.path() };
+        let painter = Painter {
+            command: "riso backgrounds mode fit --no-reload".to_owned(),
+            videos: false,
+        };
+        let to = Redraw {
+            desktop: Desktop::Hyprland,
+            exec: &exec,
+            painter: Some((&painter, Path::new("/b/1.png"))),
+        };
+        let redrawn = redraw(dir.path(), &to);
+        assert!(redrawn.mode_error.is_none() && redrawn.painter_error.is_none());
+        let redrawn = change_mode(dir.path(), Mode::Tile, Some(to)).expect("recorded");
+        assert!(redrawn.mode_error.is_none() && redrawn.painter_error.is_none());
+        assert_eq!(recorded(dir.path()).expect("mode"), (Mode::Fit, true));
     }
 
     /// Records a newer mode from another riso while the first redraw is
