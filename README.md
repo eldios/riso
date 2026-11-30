@@ -274,9 +274,10 @@ These two are the official themes. The catalog grows with community
 submissions: browse it at [catalog.riso.re](https://catalog.riso.re).
 It is a [static index](https://github.com/eldios/riso-themes) pointing
 at ordinary git repositories, so publishing a theme needs no account
-anywhere and installing one is a clone with a checksum. Every command
-that reads the catalog, the pickers included, takes `--catalog <URL>`
-to read another index instead.
+anywhere and installing one is a git clone, checked out at the commit
+the catalog pins when it pins one. Every command that reads the
+catalog, the pickers included, takes `--catalog <URL>` to read another
+index instead, and `RISO_CATALOG` sets that index for a whole session.
 
 | | |
 | :---: | :---: |

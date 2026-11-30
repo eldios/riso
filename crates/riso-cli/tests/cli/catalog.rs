@@ -117,3 +117,31 @@ fn a_catalog_entry_must_point_at_an_https_repository() {
     assert!(err(&run).contains("https"), "stderr: {}", err(&run));
     assert!(!sb.home().join(".config/riso/themes/local").exists());
 }
+
+#[test]
+fn the_environment_names_the_catalog_and_the_option_still_wins() {
+    let sb = Sandbox::new();
+    let from_env = "file:///nonexistent/from-env.json";
+    let run = sb.riso_env(
+        &["config", "check", "catalog", "-o", "json"],
+        "RISO_CATALOG",
+        from_env,
+    );
+    assert!(out(&run).contains(from_env), "stdout: {}", out(&run));
+
+    let from_flag = "file:///nonexistent/from-flag.json";
+    let run = sb.riso_env(
+        &[
+            "config",
+            "check",
+            "catalog",
+            "--catalog",
+            from_flag,
+            "-o",
+            "json",
+        ],
+        "RISO_CATALOG",
+        from_env,
+    );
+    assert!(out(&run).contains(from_flag), "stdout: {}", out(&run));
+}

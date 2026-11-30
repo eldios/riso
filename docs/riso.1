@@ -296,6 +296,8 @@ catalog:
 .BR "theme install" " (including " \-\-gui " and " \-\-tui ),
 .BR "theme update" " and " "config check" .
 Defaults to
+.B RISO_CATALOG
+when it is set, else
 .IR https://catalog.riso.re/index.json .
 A catalog entry is used only when its name is a plain directory name and
 its repository and preview are
@@ -390,6 +392,11 @@ captured in the ownership store, so
 .B riso restore
 undoes them.
 .SH ENVIRONMENT
+.TP
+.B RISO_CATALOG
+Catalog index for every command that reads the catalog, when
+.B \-\-catalog
+is not given.
 .TP
 .B RISO_THEMES
 Colon-separated list of extra theme directories. This is how a distribution or

@@ -11,7 +11,12 @@ use crate::paths::DEFAULT_CATALOG;
 #[derive(Args, Clone)]
 pub(crate) struct CatalogArg {
     /// Catalog index to read themes from
-    #[arg(long = "catalog", value_name = "URL", default_value = DEFAULT_CATALOG)]
+    #[arg(
+        long = "catalog",
+        value_name = "URL",
+        env = "RISO_CATALOG",
+        default_value = DEFAULT_CATALOG
+    )]
     pub(crate) url: String,
 }
 
