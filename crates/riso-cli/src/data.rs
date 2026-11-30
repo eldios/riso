@@ -3,6 +3,7 @@
 //! The GUI carousel and the TUI show the same catalog, so both read it here,
 //! and the hidden carousel-data command is a thin pipe over the same rows.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use riso_core::background::Media;
@@ -28,6 +29,53 @@ pub enum Purpose {
     Install,
 }
 
+/// What a picker carries over from its own command line.
+#[derive(Clone, Default)]
+pub struct Forward {
+    /// Where the generated theme lives; rows and the current marker
+    /// are read from it.
+    pub state: Option<PathBuf>,
+    /// Theme directories to list; riso's search path when empty.
+    pub theme_dirs: Vec<PathBuf>,
+    /// Options for the command a pick runs, as typed on the command line.
+    pub options: Vec<OsString>,
+}
+
+impl Forward {
+    /// The options `carousel-data` takes to list what the picker shows.
+    pub fn list_options(&self) -> Vec<OsString> {
+        let mut options = Vec::new();
+        if let Some(state) = &self.state {
+            options.extend(["--state".into(), state.clone().into_os_string()]);
+        }
+        for dir in &self.theme_dirs {
+            options.extend(["--themes".into(), dir.clone().into_os_string()]);
+        }
+        options
+    }
+}
+
+/// Push `--name value` onto `options` for each value.
+pub fn push_option<I, V>(options: &mut Vec<OsString>, name: &str, values: I)
+where
+    I: IntoIterator<Item = V>,
+    V: Into<OsString>,
+{
+    for value in values {
+        options.push(name.into());
+        options.push(value.into());
+    }
+}
+
+/// The picker `--gui` or `--tui` asked for instead of a value.
+pub fn pick(gui: bool, what: What, purpose: Purpose, forward: &Forward) -> Result<(), String> {
+    if gui {
+        crate::gui::run(what, purpose, forward)
+    } else {
+        crate::tui::run(what, purpose, forward)
+    }
+}
+
 pub struct Row {
     pub label: String,
     pub preview: Option<PathBuf>,
@@ -47,9 +95,14 @@ pub fn theme_preview(theme: &Path) -> Option<PathBuf> {
         .next()
 }
 
-/// Every installed theme, one row each.
-pub fn theme_rows() -> Vec<Row> {
-    let dirs = catalog::default_theme_dirs();
+/// Every theme in `theme_dirs`, or on riso's search path when it is
+/// empty, one row each.
+pub fn theme_rows(theme_dirs: &[PathBuf]) -> Vec<Row> {
+    let dirs = if theme_dirs.is_empty() {
+        catalog::default_theme_dirs()
+    } else {
+        theme_dirs.to_vec()
+    };
     catalog::installed(&dirs, None)
         .into_iter()
         .map(|theme| Row {
@@ -194,8 +247,14 @@ pub fn current_background(state: &Path) -> Option<PathBuf> {
 }
 
 /// `riso carousel-data`: the rows a picker reads, or what is current.
-pub(crate) fn run(what: &str, current: bool, catalog: &str) -> Result<(), String> {
-    let state = crate::paths::default_state_dir()?;
+pub(crate) fn run(
+    what: &str,
+    current: bool,
+    catalog: &str,
+    state: Option<PathBuf>,
+    theme_dirs: &[PathBuf],
+) -> Result<(), String> {
+    let state = crate::paths::state_or_default(state)?;
     if current {
         match what {
             "backgrounds" => {
@@ -214,7 +273,7 @@ pub(crate) fn run(what: &str, current: bool, catalog: &str) -> Result<(), String
     let rows = match what {
         "backgrounds" => background_rows(&state),
         "catalog" => catalog_rows(&riso_core::reload::ProcessExecutor, catalog),
-        _ => theme_rows(),
+        _ => theme_rows(theme_dirs),
     };
     for row in rows {
         let preview = row

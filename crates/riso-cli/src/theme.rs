@@ -10,12 +10,12 @@ use riso_core::reload::ProcessExecutor;
 use riso_core::validate;
 
 use crate::cli::ThemeAction;
+use crate::data;
 use crate::output::{emit, report_warnings, OutputFormat};
 use crate::paths::{
     home_dir, omarchy_path, omarchy_shell_config, painter, state_or_default, user_plugin_dir,
     user_theme_dir,
 };
-use crate::{data, gui, tui};
 
 pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), String> {
     match action {
@@ -31,12 +31,6 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
             desktop,
             plugin_dirs,
         } => {
-            if let Some(picked) = pick(gui, tui, data::What::Themes, data::Purpose::Apply, &state) {
-                return picked;
-            }
-            let Some(name) = name else {
-                return Err("a theme name is needed, or --gui/--tui to pick one".to_owned());
-            };
             let options = SetOptions {
                 theme_dirs,
                 template_dirs,
@@ -46,6 +40,13 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
                 desktop,
                 plugin_dirs,
             };
+            if gui || tui {
+                let forward = options.forward();
+                return data::pick(gui, data::What::Themes, data::Purpose::Apply, &forward);
+            }
+            let Some(name) = name else {
+                return Err("a theme name is needed, or --gui/--tui to pick one".to_owned());
+            };
             set(&build_request(name, options)?, output)
         }
         ThemeAction::Get { state } => get(state, output),
@@ -54,8 +55,12 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
             gui,
             tui,
         } => {
-            if let Some(picked) = pick(gui, tui, data::What::Themes, data::Purpose::Browse, &None) {
-                return picked;
+            if gui || tui {
+                let forward = data::Forward {
+                    theme_dirs,
+                    ..data::Forward::default()
+                };
+                return data::pick(gui, data::What::Themes, data::Purpose::Browse, &forward);
             }
             list(theme_dirs, output)
         }
@@ -69,9 +74,19 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
             trust,
             from_catalog,
         } => {
-            let what = data::What::Catalog(catalog.url.clone());
-            if let Some(picked) = pick(gui, tui, what, data::Purpose::Install, &None) {
-                return picked;
+            if gui || tui {
+                let mut options = Vec::new();
+                data::push_option(&mut options, "--into", into);
+                data::push_option(&mut options, "--name", name);
+                if trust {
+                    options.push("--trust".into());
+                }
+                let forward = data::Forward {
+                    options,
+                    ..data::Forward::default()
+                };
+                let what = data::What::Catalog(catalog.url);
+                return data::pick(gui, what, data::Purpose::Install, &forward);
             }
             let Some(source) = source else {
                 return Err(
@@ -95,23 +110,6 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
         ThemeAction::Validate { path, warn_only } => run_validate(&path, warn_only, output),
         ThemeAction::Remove { name, into } => remove(&name, into, output),
     }
-}
-
-/// The picker, when a flag asked for one instead of a name.
-fn pick(
-    gui: bool,
-    tui: bool,
-    what: data::What,
-    purpose: data::Purpose,
-    state: &Option<PathBuf>,
-) -> Option<Result<(), String>> {
-    if gui {
-        return Some(gui::run(what, purpose));
-    }
-    if tui {
-        return Some(tui::run(what, purpose, state.clone()));
-    }
-    None
 }
 
 /// Restore the built-in theme, reporting rather than failing: it is a
@@ -179,6 +177,31 @@ struct SetOptions {
     no_builtin: bool,
     desktop: Option<String>,
     plugin_dirs: Vec<PathBuf>,
+}
+
+impl SetOptions {
+    /// The same flags for the `theme set` a picker runs on its pick.
+    fn forward(self) -> data::Forward {
+        let mut options = Vec::new();
+        data::push_option(&mut options, "--themes", self.theme_dirs.clone());
+        data::push_option(&mut options, "--templates", self.template_dirs);
+        data::push_option(&mut options, "--state", self.state.clone());
+        data::push_option(&mut options, "--desktop", self.desktop);
+        data::push_option(&mut options, "--plugins", self.plugin_dirs);
+        for (flag, set) in [
+            ("--no-reload", self.no_reload),
+            ("--no-builtin", self.no_builtin),
+        ] {
+            if set {
+                options.push(flag.into());
+            }
+        }
+        data::Forward {
+            state: self.state,
+            theme_dirs: self.theme_dirs,
+            options,
+        }
+    }
 }
 
 fn build_request(name: String, options: SetOptions) -> Result<Request, String> {

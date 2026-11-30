@@ -147,20 +147,98 @@ fn theme_set_generates_hyprland_conf_beside_the_theme_and_leaves_the_users_alone
 }
 
 #[test]
-fn a_picker_refuses_the_options_it_would_not_honour() {
+fn the_gui_picker_applies_with_the_options_it_was_given() {
     let sb = Sandbox::new();
-    for args in [
-        &["theme", "set", "--gui", "--state", "/tmp/x"][..],
-        &["theme", "set", "--tui", "--no-reload"],
-        &["theme", "install", "--tui", "--into", "/tmp/x"],
-        &["backgrounds", "set", "--gui", "--no-reload"],
-    ] {
-        let run = sb.riso(args);
-        assert!(!run.status.success(), "{args:?} was accepted");
-        assert!(
-            err(&run).contains("cannot be used with"),
-            "{args:?}: {}",
-            err(&run)
-        );
-    }
+    sb.fake_carousel();
+    sb.logging_bin("hyprctl");
+    let mine = sb.home().join("mine");
+    std::fs::create_dir_all(mine.join("solar")).expect("mkdir");
+    std::fs::copy(
+        sb.theme("tokyo-night").join("colors.toml"),
+        mine.join("solar/colors.toml"),
+    )
+    .expect("copy");
+    let state = sb.home().join("elsewhere");
+    let (mine, state_arg) = (mine.to_str().expect("utf8"), state.to_str().expect("utf8"));
+
+    let run = sb.riso(&[
+        "theme",
+        "set",
+        "--gui",
+        "--themes",
+        mine,
+        "--state",
+        state_arg,
+        "--desktop",
+        "hyprland",
+        "--no-reload",
+    ]);
+
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let applied = std::fs::read_to_string(state.join("current/theme.name")).expect("applied");
+    assert_eq!(applied.trim(), "solar");
+    assert!(!sb.state().exists(), "the default state was written");
+    assert!(sb.calls("hyprctl").is_empty(), "--no-reload reloaded");
+
+    let run = sb.riso(&[
+        "theme", "set", "--gui", "--themes", mine, "--state", state_arg,
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let current = std::fs::read_to_string(sb.home().join("current")).expect("current");
+    assert_eq!(current.trim(), "solar", "the marker ignored --state");
+}
+
+#[test]
+fn a_machine_wrapper_takes_a_bare_pick_and_options_go_to_riso() {
+    let sb = Sandbox::new();
+    sb.fake_carousel();
+    sb.real_bin("true");
+    sb.theme("tokyo-night");
+
+    let run = sb.riso_env(&["theme", "set", "--gui"], "RISO_CAROUSEL_APPLY", "true");
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert_eq!(sb.carousel_hooks()[2], "true");
+
+    let run = sb.riso_env(
+        &["theme", "set", "--gui", "--no-reload"],
+        "RISO_CAROUSEL_APPLY",
+        "true",
+    );
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(
+        sb.carousel_hooks()[2].ends_with(" theme set '--no-reload' --"),
+        "{:?}",
+        sb.carousel_hooks()
+    );
+}
+
+#[test]
+fn the_gui_catalog_picker_installs_with_the_options_it_was_given() {
+    let sb = Sandbox::new();
+    sb.fake_carousel();
+    let into = sb.home().join("it's mine");
+    let into = into.to_str().expect("utf8");
+
+    sb.riso(&[
+        "theme",
+        "install",
+        "--gui",
+        "--catalog",
+        "file:///nonexistent/index.json",
+        "--into",
+        into,
+        "--name",
+        "local",
+        "--trust",
+    ]);
+
+    let apply = &sb.carousel_hooks()[2];
+    assert!(
+        apply.ends_with(&format!(
+            " theme install --from-catalog --catalog 'file:///nonexistent/index.json' \
+             '--into' '{}' '--name' 'local' '--trust' --",
+            into.replace('\'', "'\\''")
+        )),
+        "{apply}"
+    );
 }

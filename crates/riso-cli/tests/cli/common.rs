@@ -88,6 +88,33 @@ impl Sandbox {
         std::fs::read_to_string(self.home().join(format!("calls-{name}.log"))).unwrap_or_default()
     }
 
+    /// A quickshell that does what the carousel does with its hooks: list,
+    /// read the current marker, and run the apply command on the first row.
+    pub fn fake_carousel(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        self.real_bin("sh");
+        let path = self.home().join("bin/quickshell");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$RISO_CAROUSEL_LIST\" \"$RISO_CAROUSEL_CURRENT\" \"$RISO_CAROUSEL_APPLY\" > \"$HOME/hooks\"\n\
+             row=$(sh -c \"$RISO_CAROUSEL_LIST\" | { IFS= read -r line; printf '%s' \"$line\"; })\n\
+             sh -c \"$RISO_CAROUSEL_CURRENT\" > \"$HOME/current\"\n\
+             exec sh -c \"$RISO_CAROUSEL_APPLY \\\"\\$1\\\"\" riso-carousel \"${row##*\t}\"\n",
+        )
+        .expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    /// The three hooks the last carousel run was handed: list, current, apply.
+    pub fn carousel_hooks(&self) -> Vec<String> {
+        std::fs::read_to_string(self.home().join("hooks"))
+            .expect("hooks")
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Link a host binary into the sandbox PATH; the test process's own
     /// PATH says where it lives.
     pub fn real_bin(&self, name: &str) {

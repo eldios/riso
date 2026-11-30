@@ -118,6 +118,41 @@ fn a_mode_omarchy_cannot_draw_is_named_on_omarchy() {
 }
 
 #[test]
+fn the_gui_picker_sets_a_background_with_the_options_it_was_given() {
+    let sb = Sandbox::new();
+    sb.fake_carousel();
+    let run = sb.riso(&["config", "set", "background-command", "exit 1"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let dir = sb.theme("tokyo-night").join("backgrounds");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("1-first.png"), b"png").expect("write");
+    let state = sb.home().join("elsewhere");
+    let state_arg = state.to_str().expect("utf8");
+    let run = sb.riso(&[
+        "theme",
+        "set",
+        "tokyo-night",
+        "--state",
+        state_arg,
+        "--desktop",
+        "none",
+        "--no-reload",
+    ]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    std::fs::remove_file(state.join("current/background")).expect("rm link");
+
+    let run = sb.riso(&["bg", "set", "--gui", "--state", state_arg, "--no-reload"]);
+
+    assert!(
+        run.status.success(),
+        "the command ran despite --no-reload: {}",
+        err(&run)
+    );
+    let link = std::fs::read_link(state.join("current/background")).expect("link");
+    assert!(link.ends_with("1-first.png"), "{}", link.display());
+}
+
+#[test]
 fn bg_is_an_alias_of_backgrounds() {
     let sb = Sandbox::new();
     theme_with_backgrounds(&sb);

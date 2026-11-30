@@ -44,6 +44,8 @@ fn run(cli: Cli) -> Result<(), String> {
             what,
             current,
             catalog,
-        } => data::run(&what, current, &catalog.url),
+            state,
+            theme_dirs,
+        } => data::run(&what, current, &catalog.url, state, &theme_dirs),
     }
 }

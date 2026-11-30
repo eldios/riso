@@ -8,9 +8,9 @@ use riso_core::desktop::Desktop;
 use riso_core::reload::ProcessExecutor;
 
 use crate::cli::BgAction;
+use crate::data;
 use crate::output::{emit, OutputFormat};
 use crate::paths::{omarchy_shell_config, painter, state_or_default};
-use crate::{data, gui, tui};
 
 pub(crate) fn run(action: BgAction, output: OutputFormat) -> Result<(), String> {
     match action {
@@ -39,11 +39,18 @@ fn set(
     no_reload: bool,
     output: OutputFormat,
 ) -> Result<(), String> {
-    if gui {
-        return gui::run(data::What::Backgrounds, data::Purpose::Apply);
-    }
-    if tui {
-        return tui::run(data::What::Backgrounds, data::Purpose::Apply, state);
+    if gui || tui {
+        let mut options = Vec::new();
+        data::push_option(&mut options, "--state", state.clone());
+        if no_reload {
+            options.push("--no-reload".into());
+        }
+        let forward = data::Forward {
+            state,
+            options,
+            ..data::Forward::default()
+        };
+        return data::pick(gui, data::What::Backgrounds, data::Purpose::Apply, &forward);
     }
     let Some(image) = image else {
         return Err("an image is needed, or --gui/--tui to pick one".to_owned());
