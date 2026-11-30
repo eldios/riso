@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use thiserror::Error;
+
 use crate::config::Config;
 use crate::error::IoError;
 use crate::reload::{Executor, ReloadError};
@@ -42,6 +44,81 @@ impl Media {
 /// Directory under the state tree holding one file per theme.
 const CHOICES_DIR: &str = "backgrounds";
 
+/// File under the state tree recording the scaling mode.
+const MODE_FILE: &str = "current/background.mode";
+
+/// How a wallpaper is scaled to the screen: the five modes of swaybg, which
+/// most wallpaper daemons share.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Cover the screen, cropping what overflows.
+    #[default]
+    Fill,
+    /// Show the whole image, letterboxed.
+    Fit,
+    /// Native size, centred.
+    Center,
+    /// The screen's exact size, aspect ratio ignored.
+    Stretch,
+    /// Native size, repeated.
+    Tile,
+}
+
+impl Mode {
+    pub const NAMES: [&'static str; 5] = ["fill", "fit", "center", "stretch", "tile"];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fill => "fill",
+            Self::Fit => "fit",
+            Self::Center => "center",
+            Self::Stretch => "stretch",
+            Self::Tile => "tile",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "fill" => Some(Self::Fill),
+            "fit" => Some(Self::Fit),
+            "center" => Some(Self::Center),
+            "stretch" => Some(Self::Stretch),
+            "tile" => Some(Self::Tile),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ModeError {
+    #[error("{0}: '{1}' is not a background mode; riso backgrounds mode sets one")]
+    Unknown(PathBuf, String),
+    #[error(transparent)]
+    Io(#[from] IoError),
+}
+
+/// The scaling mode on record, `fill` when none was ever chosen.
+///
+/// A value riso did not write is an error rather than a silent `fill`, so
+/// a hand edit gone wrong is heard about.
+pub fn mode(state: &Path) -> Result<Mode, ModeError> {
+    let path = state.join(MODE_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Mode::default()),
+        Err(e) => return Err(IoError::Read(path, e).into()),
+    };
+    match text.trim() {
+        "" => Ok(Mode::default()),
+        name => Mode::from_name(name).ok_or_else(|| ModeError::Unknown(path, name.to_owned())),
+    }
+}
+
+/// Record `mode` as the one wallpapers are drawn with.
+pub fn set_mode(state: &Path, mode: Mode) -> Result<(), IoError> {
+    crate::atomic::write_atomic(&state.join(MODE_FILE), &format!("{}\n", mode.name()))
+}
+
 /// The configuration option a painter comes from, named in its errors.
 const COMMAND_OPTION: &str = "background-command";
 
@@ -68,12 +145,13 @@ impl Painter {
     }
 
     /// Hand the command `image`, or its loop when the command plays videos
-    /// and the image has one.
+    /// and the image has one, and the scaling mode.
     ///
-    /// The path is passed as `$1`, never spliced into the command text, so
-    /// no file name can change what the shell runs. A non-zero exit is an
-    /// error that names the option, not the shell running it.
-    pub fn paint(&self, exec: &dyn Executor, image: &Path) -> Result<(), ReloadError> {
+    /// The path is passed as `$1` and the mode as `$2`, never spliced into
+    /// the command text, so no file name can change what the shell runs. A
+    /// non-zero exit is an error that names the option, not the shell
+    /// running it.
+    pub fn paint(&self, exec: &dyn Executor, image: &Path, mode: Mode) -> Result<(), ReloadError> {
         let looped = self.videos.then(|| loop_for(image)).flatten();
         let file = looped.as_deref().unwrap_or(image);
         exec.run_checked(
@@ -83,6 +161,7 @@ impl Painter {
                 self.command.clone(),
                 "riso".to_owned(),
                 file.to_string_lossy().into_owned(),
+                mode.name().to_owned(),
             ],
         )
         .map_err(|error| match error {
@@ -281,16 +360,57 @@ mod tests {
     }
 
     #[test]
-    fn runs_the_command_through_sh_with_the_file_last() {
+    fn runs_the_command_through_sh_with_the_file_and_the_mode_last() {
         let recorder = crate::reload::RecordingExecutor::default();
-        painter("player \"$1\"", true)
+        painter("player \"$1\" \"$2\"", true)
             .expect("painter")
-            .paint(&recorder, Path::new("/b/a; rm -rf ~.mp4"))
+            .paint(&recorder, Path::new("/b/a; rm -rf ~.mp4"), Mode::Tile)
             .expect("paint");
         assert_eq!(
             recorder.calls(),
-            ["sh -c player \"$1\" riso /b/a; rm -rf ~.mp4"]
+            ["sh -c player \"$1\" \"$2\" riso /b/a; rm -rf ~.mp4 tile"]
         );
+    }
+
+    #[test]
+    fn the_mode_reaches_a_real_shell_as_its_second_argument() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("log");
+        let command = format!("printf '%s|%s' \"$1\" \"$2\" > '{}'", log.display());
+        painter(&command, false)
+            .expect("painter")
+            .paint(
+                &crate::reload::ProcessExecutor,
+                Path::new("/b/1.png"),
+                Mode::Center,
+            )
+            .expect("paint");
+        assert_eq!(
+            std::fs::read_to_string(&log).expect("log"),
+            "/b/1.png|center"
+        );
+    }
+
+    #[test]
+    fn the_mode_on_record_defaults_to_fill_and_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(mode(dir.path()).expect("mode"), Mode::Fill);
+        for name in Mode::NAMES {
+            let chosen = Mode::from_name(name).expect("known mode");
+            set_mode(dir.path(), chosen).expect("set");
+            assert_eq!(mode(dir.path()).expect("mode"), chosen);
+            assert_eq!(chosen.name(), name);
+        }
+    }
+
+    #[test]
+    fn a_mode_riso_never_wrote_is_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        touch(&dir.path().join(MODE_FILE));
+        assert_eq!(mode(dir.path()).expect("blank"), Mode::Fill);
+        std::fs::write(dir.path().join(MODE_FILE), "zoom\n").expect("write");
+        let error = mode(dir.path()).expect_err("unknown mode");
+        assert!(error.to_string().contains("'zoom'"), "{error}");
     }
 
     #[test]
@@ -323,11 +443,14 @@ mod tests {
             let recorder = crate::reload::RecordingExecutor::default();
             painter("player \"$1\"", videos)
                 .expect("painter")
-                .paint(&recorder, &image)
+                .paint(&recorder, &image, Mode::Fill)
                 .expect("paint");
             assert_eq!(
                 recorder.calls(),
-                [format!("sh -c player \"$1\" riso {}", expected.display())]
+                [format!(
+                    "sh -c player \"$1\" riso {} fill",
+                    expected.display()
+                )]
             );
         }
     }

@@ -42,6 +42,19 @@ fn backgrounds_set_hands_noctalia_the_wallpaper() {
 }
 
 #[test]
+fn backgrounds_mode_hands_noctalia_its_fill_mode() {
+    let sb = Sandbox::new();
+    sb.logging_bin("noctalia");
+    let run = sb.riso(&["backgrounds", "mode", "tile"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let calls = sb.calls("noctalia");
+    assert!(
+        calls.contains(r#"msg config-set wallpaper.fill_mode "repeat""#),
+        "calls: {calls}"
+    );
+}
+
+#[test]
 fn wire_links_the_palette_and_restore_unlinks_it() {
     let sb = Sandbox::new();
     sb.fake_bin("noctalia");

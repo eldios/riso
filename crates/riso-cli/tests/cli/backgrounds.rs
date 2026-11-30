@@ -57,6 +57,67 @@ fn mode_roundtrips_and_get_reports_both() {
 }
 
 #[test]
+fn the_mode_reaches_the_command_and_a_new_mode_redraws_the_wallpaper() {
+    let sb = Sandbox::new();
+    sb.real_bin("sh");
+    let command = r#"printf '%s %s' "$1" "$2" > "$HOME/painted""#;
+    let run = sb.riso(&["config", "set", "background-command", command]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let painted = || std::fs::read_to_string(sb.home().join("painted")).expect("painted");
+
+    theme_with_backgrounds(&sb);
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1-first.png fill"), "{}", painted());
+
+    let run = sb.riso(&["backgrounds", "mode", "tile"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1-first.png tile"), "{}", painted());
+
+    let run = sb.riso(&["backgrounds", "next"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/2-second.png tile"), "{}", painted());
+
+    let image = sb.state().join("current/theme/backgrounds/1-first.png");
+    let run = sb.riso(&["backgrounds", "set", image.to_str().expect("utf8")]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1-first.png tile"), "{}", painted());
+
+    let run = sb.riso(&["theme", "set", "tokyo-night", "--desktop", "none"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(painted().ends_with("/1-first.png tile"), "{}", painted());
+
+    std::fs::remove_file(sb.home().join("painted")).expect("rm");
+    let run = sb.riso(&["backgrounds", "mode", "center", "--no-reload"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(!sb.home().join("painted").exists(), "--no-reload redrew");
+    let run = sb.riso(&["backgrounds", "get"]);
+    assert!(out(&run).contains("mode center"), "stdout: {}", out(&run));
+}
+
+#[test]
+fn a_mode_riso_never_wrote_fails_loudly() {
+    let sb = Sandbox::new();
+    theme_with_backgrounds(&sb);
+    std::fs::write(sb.state().join("current/background.mode"), "zoom\n").expect("write");
+    let run = sb.riso(&["backgrounds", "get"]);
+    assert!(!run.status.success());
+    assert!(err(&run).contains("'zoom'"), "stderr: {}", err(&run));
+}
+
+#[test]
+fn a_mode_omarchy_cannot_draw_is_named_on_omarchy() {
+    let sb = Sandbox::new();
+    let omarchy = sb.home().join("omarchy");
+    let omarchy = omarchy.to_str().expect("utf8");
+    let run = sb.riso_env(&["backgrounds", "mode", "fit"], "OMARCHY_PATH", omarchy);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(err(&run).contains("fill only"), "stderr: {}", err(&run));
+    let run = sb.riso_env(&["backgrounds", "mode", "fill"], "OMARCHY_PATH", omarchy);
+    assert!(err(&run).is_empty(), "stderr: {}", err(&run));
+}
+
+#[test]
 fn next_reaches_a_video_only_on_a_desktop_that_plays_it() {
     let sb = Sandbox::new();
     let dir = sb.theme("tokyo-night").join("backgrounds");

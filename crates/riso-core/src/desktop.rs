@@ -4,7 +4,7 @@
 //! that knowledge in one enum is what stops the rest of riso from assuming a
 //! particular desktop is running.
 
-use crate::background::Media;
+use crate::background::{Media, Mode};
 use crate::reload::{base64, Executor, ReloadError};
 
 /// The desktops riso knows how to notify.
@@ -187,6 +187,29 @@ impl Desktop {
         let _ = exec.run("omarchy-hook", &["theme-set".to_owned(), theme.to_owned()]);
     }
 
+    /// Hand the desktop's own wallpaper drawing a new scaling mode.
+    ///
+    /// Noctalia keeps one mode for every output and reloads when it is set;
+    /// its `config-set` takes a TOML value, hence the quotes. Omarchy always
+    /// fills and has no mode to set. Best effort, like the wallpaper itself.
+    pub fn set_background_mode(self, exec: &dyn Executor, mode: Mode) {
+        let _ = exec.run(
+            "noctalia",
+            &noctalia_args(&[
+                "msg",
+                "config-set",
+                "wallpaper.fill_mode",
+                &format!("\"{}\"", noctalia_fill_mode(mode)),
+            ]),
+        );
+    }
+
+    /// Whether the wallpaper this desktop draws itself can take `mode`.
+    /// A desktop that draws none has nothing to disagree with.
+    pub fn draws_in(self, mode: Mode) -> bool {
+        self != Self::Omarchy || mode == Mode::Fill
+    }
+
     /// Hand the desktop a new wallpaper.
     ///
     /// Only Omarchy draws its own: a bare compositor leaves wallpapers to
@@ -236,6 +259,17 @@ impl Desktop {
                 ],
             ),
         }
+    }
+}
+
+/// Noctalia's name for a mode: `fill` is its `crop`, `tile` its `repeat`.
+fn noctalia_fill_mode(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Fill => "crop",
+        Mode::Fit => "fit",
+        Mode::Center => "center",
+        Mode::Stretch => "stretch",
+        Mode::Tile => "repeat",
     }
 }
 
@@ -380,6 +414,34 @@ mod tests {
             .set_background(&recorder, std::path::Path::new("/b/img.png"), None)
             .expect("set");
         assert_eq!(recorder.calls(), ["noctalia msg wallpaper-set /b/img.png"]);
+    }
+
+    #[test]
+    fn hands_noctalia_the_mode_in_its_own_words() {
+        let cases = [
+            (Mode::Fill, "\"crop\""),
+            (Mode::Fit, "\"fit\""),
+            (Mode::Center, "\"center\""),
+            (Mode::Stretch, "\"stretch\""),
+            (Mode::Tile, "\"repeat\""),
+        ];
+        for (mode, value) in cases {
+            let recorder = RecordingExecutor::default();
+            Desktop::Omarchy.set_background_mode(&recorder, mode);
+            assert_eq!(
+                recorder.calls(),
+                [format!(
+                    "noctalia msg config-set wallpaper.fill_mode {value}"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn omarchy_draws_its_wallpaper_in_fill_alone() {
+        assert!(Desktop::Omarchy.draws_in(Mode::Fill));
+        assert!(!Desktop::Omarchy.draws_in(Mode::Tile));
+        assert!(Desktop::Hyprland.draws_in(Mode::Tile));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use riso_core::background;
+use riso_core::background::{self, Mode};
 use riso_core::desktop::Desktop;
 use riso_core::reload::ProcessExecutor;
 
@@ -22,7 +22,11 @@ pub(crate) fn run(action: BgAction, output: OutputFormat) -> Result<(), String> 
             no_reload,
         } => set(image, gui, tui, state, no_reload, output),
         BgAction::Next { state, no_reload } => next(state, no_reload, output),
-        BgAction::Mode { mode, state } => set_mode(mode, state, output),
+        BgAction::Mode {
+            mode,
+            state,
+            no_reload,
+        } => set_mode(mode, state, no_reload, output),
         BgAction::Get { state } => get(state, output),
     }
 }
@@ -75,50 +79,62 @@ fn canonical(path: PathBuf) -> PathBuf {
 fn set_mode(
     mode: Option<String>,
     state: Option<PathBuf>,
+    no_reload: bool,
     output: OutputFormat,
 ) -> Result<(), String> {
     let state = state_or_default(state)?;
-    let path = state.join("current/background.mode");
-    let mode = match mode {
-        Some(mode) => {
-            riso_core::atomic::write_atomic(&path, &format!("{mode}\n"))
-                .map_err(|e| e.to_string())?;
-            if !emit(output, &serde_json::json!({ "mode": mode }))? {
-                println!("mode {mode}");
-            }
-            return Ok(());
+    let Some(name) = mode else {
+        let mode = background::mode(&state).map_err(|e| e.to_string())?;
+        if !emit(output, &serde_json::json!({ "mode": mode.name() }))? {
+            println!("{}", mode.name());
         }
-        None => read_mode(&state),
+        return Ok(());
     };
-    if !emit(output, &serde_json::json!({ "mode": mode }))? {
-        println!("{mode}");
+    let mode = Mode::from_name(&name).ok_or_else(|| format!("unknown mode '{name}'"))?;
+    background::set_mode(&state, mode).map_err(|e| e.to_string())?;
+    if !emit(output, &serde_json::json!({ "mode": mode.name() }))? {
+        println!("mode {}", mode.name());
     }
-    Ok(())
+    if no_reload {
+        return Ok(());
+    }
+    let desktop = Desktop::detect();
+    if !desktop.draws_in(mode) {
+        eprintln!(
+            "riso: {} draws its wallpaper in fill only; {} reaches background-command and Noctalia",
+            desktop.name(),
+            mode.name()
+        );
+    }
+    desktop.set_background_mode(&ProcessExecutor, mode);
+    // The wallpaper on show is drawn again, so the new mode is seen now
+    // rather than at the next change.
+    let Some(image) = background::current(&state.join("current/background")) else {
+        return Ok(());
+    };
+    match painter() {
+        Some(painter) => painter
+            .paint(&ProcessExecutor, &image, mode)
+            .map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
 }
 
 fn get(state: Option<PathBuf>, output: OutputFormat) -> Result<(), String> {
     let state = state_or_default(state)?;
     let image = background::current(&state.join("current/background"));
-    let mode = read_mode(&state);
-    if !emit(output, &serde_json::json!({ "image": image, "mode": mode }))? {
+    let mode = background::mode(&state).map_err(|e| e.to_string())?;
+    if !emit(
+        output,
+        &serde_json::json!({ "image": image, "mode": mode.name() }),
+    )? {
         match &image {
             Some(path) => println!("{}", path.display()),
             None => println!("none"),
         }
-        println!("mode {mode}");
+        println!("mode {}", mode.name());
     }
     Ok(())
-}
-
-/// The scaling mode on record, `fill` when nothing was ever chosen.
-fn read_mode(state: &Path) -> String {
-    let mode = std::fs::read_to_string(state.join("current/background.mode")).unwrap_or_default();
-    let mode = mode.trim();
-    if mode.is_empty() {
-        "fill".to_owned()
-    } else {
-        mode.to_owned()
-    }
 }
 
 /// Point the current-background link at `image` and tell whatever draws
@@ -150,8 +166,16 @@ pub(crate) fn set_background(
             &image,
             omarchy_shell_config().as_deref(),
         );
-        let painted = painter().map(|painter| painter.paint(&ProcessExecutor, &image));
-        failures.extend(desktop.err());
+        let painted = painter().map(|painter| {
+            background::mode(state)
+                .map_err(|e| e.to_string())
+                .and_then(|mode| {
+                    painter
+                        .paint(&ProcessExecutor, &image, mode)
+                        .map_err(|e| e.to_string())
+                })
+        });
+        failures.extend(desktop.err().map(|e| e.to_string()));
         failures.extend(painted.and_then(Result::err));
     }
     if !emit(output, &serde_json::json!({ "background": image }))? {

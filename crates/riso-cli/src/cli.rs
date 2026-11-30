@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use riso_core::background::Mode;
 
 use crate::output::OutputFormat;
 use crate::paths::DEFAULT_CATALOG;
@@ -177,13 +178,16 @@ pub(crate) enum BgAction {
         #[arg(long)]
         no_reload: bool,
     },
-    /// Set or print the scaling mode on record, for a background command to read
+    /// Set the scaling mode and redraw the wallpaper with it, or print it
     #[command(visible_alias = "m")]
     Mode {
-        #[arg(value_parser = ["fill", "fit", "center", "stretch", "tile"])]
+        #[arg(value_parser = Mode::NAMES)]
         mode: Option<String>,
         #[arg(long, value_name = "DIR")]
         state: Option<PathBuf>,
+        /// Record the mode without redrawing the wallpaper
+        #[arg(long)]
+        no_reload: bool,
     },
     /// Print the wallpaper in use and its mode
     #[command(visible_alias = "g")]

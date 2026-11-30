@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::background::{self, Media, Painter};
+use crate::background::{self, Media, Mode, Painter};
 use crate::desktop::{Desktop, Payload};
 use crate::error::IoError;
 use crate::names::{locate, normalize_name, resolve_name};
@@ -109,6 +109,8 @@ pub struct Request {
     pub skip_reload: bool,
     /// The user's own wallpaper command, run alongside the desktop's.
     pub painter: Option<Painter>,
+    /// The scaling mode handed to the painter.
+    pub background_mode: Mode,
 }
 
 #[derive(Debug, Default)]
@@ -197,7 +199,7 @@ pub fn apply(request: &Request, exec: &dyn Executor) -> Result<Applied, ApplyErr
                 .desktop
                 .set_background(exec, image, request.shell_config.as_deref());
             if let Some(painter) = &request.painter {
-                applied.painter_error = painter.paint(exec, image).err();
+                applied.painter_error = painter.paint(exec, image, request.background_mode).err();
             }
         }
         request.desktop.post_apply(exec, &name);
@@ -544,6 +546,7 @@ mod tests {
             shell_config: None,
             skip_reload: false,
             painter: None,
+            background_mode: Mode::default(),
         }
     }
 
@@ -783,13 +786,14 @@ mod tests {
             command: "player \"$1\"".to_owned(),
             videos: true,
         });
+        request.background_mode = Mode::Tile;
         let recorder = RecordingExecutor::default();
 
         let applied = apply(&request, &recorder).expect("apply");
 
         let video = f.state.join("current/theme/backgrounds/1-loop.mp4");
         assert_eq!(applied.background.as_ref(), Some(&video));
-        let painted = format!("sh -c player \"$1\" riso {}", video.display());
+        let painted = format!("sh -c player \"$1\" riso {} tile", video.display());
         assert!(
             recorder.calls().contains(&painted),
             "the painter was not run: {:?}",

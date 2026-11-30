@@ -171,7 +171,7 @@ riso theme set --tui
 | `riso theme update` | bring installed themes up to date |
 | `riso theme validate <path>` | is this safe to install |
 | `riso backgrounds set\|next` | the wallpaper: which image... |
-| `riso backgrounds mode\|get` | ...and the scaling mode on record |
+| `riso backgrounds mode\|get` | ...and how it is scaled: fill, fit, center, stretch, tile |
 | `riso plugin list` | what teaches riso about more applications |
 | `riso dev palette\|render` | theme-author tools |
 | `riso config` | the few persistent options |
@@ -196,7 +196,7 @@ wlroots compositor (Hyprland, Sway, niri). It is an optional
 requirement: riso works without it, and images need nothing extra.
 riso does not ship it; it is `mpvpaper` in the AUR and in nixpkgs,
 elsewhere build it from source. riso runs a command on every change,
-with the file as `$1`:
+with the file as `$1` and the scaling mode as `$2`:
 
 ```bash
 riso config set background-command "pkill -f '^[^ ]*mpvpaper '; mpvpaper -f -o 'no-audio loop' ALL \"\$1\""
@@ -209,6 +209,16 @@ and the pattern only matches a command that starts with `mpvpaper`, so
 the shell running the recipe is spared. The second line declares that
 the command plays videos, which makes `mp4`, `m4v`, `mov`, `webm`,
 `mkv` and `avi` files wallpapers on that desktop too.
+
+The modes are those of `swaybg`, so a still-image command can hand
+`$2` straight over, and `riso backgrounds mode` redraws the wallpaper
+with the new one:
+
+```bash
+riso config set background-command "pkill -x swaybg; swaybg -i \"\$1\" -m \"\$2\" &"
+```
+
+Noctalia takes the mode too; Omarchy always draws in `fill`.
 
 A theme can pair an image with a loop under the same name:
 `backgrounds/1-road.png` and `backgrounds/loops/1-road.mp4`. When the
