@@ -66,6 +66,7 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
             catalog,
             name,
             trust,
+            from_catalog,
         } => {
             let what = data::What::Catalog(catalog.url.clone());
             if let Some(picked) = pick(gui, tui, what, data::Purpose::Install, &None) {
@@ -76,7 +77,12 @@ pub(crate) fn run(action: ThemeAction, output: OutputFormat) -> Result<(), Strin
                     "a theme name or git URL is needed, or --gui/--tui to browse".to_owned(),
                 );
             };
-            install(&source, into, &catalog.url, name, trust, output)
+            let source = if from_catalog {
+                Source::Catalog(&source)
+            } else {
+                Source::parse(&source)
+            };
+            install(source, into, &catalog.url, name, trust, output)
         }
         ThemeAction::Update {
             name,
@@ -311,19 +317,38 @@ fn list(theme_dirs: Vec<PathBuf>, output: OutputFormat) -> Result<(), String> {
     Ok(())
 }
 
-/// A git URL is taken as is; anything else is looked up in the catalog.
-fn resolve_source(source: &str, index_url: &str) -> Result<(String, Option<String>), String> {
-    if source.contains("://") || source.contains('@') {
-        return Ok((source.to_owned(), None));
+/// What `theme install` was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source<'a> {
+    /// A git URL, cloned as is.
+    Git(&'a str),
+    /// A name looked up in the catalog.
+    Catalog(&'a str),
+}
+
+impl<'a> Source<'a> {
+    /// A git URL is taken as is; anything else is a catalog name.
+    fn parse(source: &'a str) -> Self {
+        if source.contains("://") || source.contains('@') {
+            Source::Git(source)
+        } else {
+            Source::Catalog(source)
+        }
     }
+}
+
+/// The repository and pinned revision a source stands for.
+fn resolve_source(source: Source, index_url: &str) -> Result<(String, Option<String>), String> {
+    let name = match source {
+        Source::Git(url) => return Ok((url.to_owned(), None)),
+        Source::Catalog(name) => name,
+    };
     let index = catalog::fetch_index(&ProcessExecutor, index_url).map_err(|e| e.to_string())?;
     let entry = index
-        .find(source)
-        .ok_or_else(|| format!("no theme named '{source}' in the catalog"))?;
+        .find(name)
+        .ok_or_else(|| format!("no theme named '{name}' in the catalog"))?;
     if let Some(reason) = &entry.yanked {
-        return Err(format!(
-            "'{source}' was withdrawn from the catalog: {reason}"
-        ));
+        return Err(format!("'{name}' was withdrawn from the catalog: {reason}"));
     }
     entry.check().map_err(|e| e.to_string())?;
     Ok((entry.repo.clone(), entry.rev.clone()))
@@ -342,7 +367,7 @@ fn fatal_findings(path: &Path, name: &str, quiet: bool) -> Result<usize, String>
 }
 
 fn install(
-    source: &str,
+    source: Source,
     into: Option<PathBuf>,
     index_url: &str,
     name: Option<String>,

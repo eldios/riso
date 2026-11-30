@@ -100,7 +100,9 @@ pub fn catalog_rows(exec: &dyn riso_core::reload::Executor, index_url: &str) -> 
     index
         .themes
         .iter()
-        .filter(|entry| entry.yanked.is_none())
+        // An entry install would refuse is not offered: a pick must never
+        // reach install as anything but a catalog name.
+        .filter(|entry| entry.yanked.is_none() && entry.check().is_ok())
         .map(|entry| Row {
             label: entry.name.clone(),
             preview: cache

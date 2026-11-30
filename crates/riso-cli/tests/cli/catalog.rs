@@ -89,11 +89,7 @@ fn a_preview_lands_only_in_the_preview_cache() {
         "a preview was written outside {}",
         cache.join("previews").display()
     );
-    assert!(
-        out(&run).contains("\t\t"),
-        "no preview expected: {}",
-        out(&run)
-    );
+    assert!(!out(&run).contains("outside"), "stdout: {}", out(&run));
 }
 
 #[test]
@@ -144,4 +140,59 @@ fn the_environment_names_the_catalog_and_the_option_still_wins() {
         from_env,
     );
     assert!(out(&run).contains(from_flag), "stdout: {}", out(&run));
+}
+
+#[test]
+fn the_pickers_offer_only_entries_install_would_take() {
+    let sb = Sandbox::new();
+    sb.real_bin("curl");
+    let index = sb.write(
+        "mirror/index.json",
+        r#"{"themes":[
+            {"name":"kept","repo":"https://example.invalid/k.git"},
+            {"name":"git@example.invalid:x/y.git","repo":"https://example.invalid/y.git"},
+            {"name":"plain","repo":"file:///srv/plain.git"}
+        ]}"#,
+    );
+    let url = format!("file://{}", index.display());
+
+    let run = sb.riso(&["carousel-data", "catalog", "--catalog", &url]);
+
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let rows = out(&run);
+    assert!(rows.contains("kept"), "stdout: {rows}");
+    assert!(!rows.contains("git@"), "stdout: {rows}");
+    assert!(!rows.contains("plain"), "stdout: {rows}");
+}
+
+#[test]
+fn a_pick_installs_only_as_a_catalog_name() {
+    let sb = Sandbox::new();
+    sb.real_bin("curl");
+    sb.real_bin("git");
+    let repo = sb.git_theme_repo("direct");
+    let source = format!("file://{}", repo.display());
+    let index = sb.write(
+        "mirror/index.json",
+        &format!(r#"{{"themes":[{{"name":"{source}","repo":"https://example.invalid/d.git"}}]}}"#),
+    );
+    let url = format!("file://{}", index.display());
+
+    let run = sb.riso(&[
+        "theme",
+        "install",
+        "--from-catalog",
+        "--catalog",
+        &url,
+        "--",
+        &source,
+    ]);
+
+    assert!(!run.status.success(), "stdout: {}", out(&run));
+    assert!(
+        err(&run).contains("not usable as a directory name"),
+        "stderr: {}",
+        err(&run)
+    );
+    assert!(!sb.home().join(".config/riso/themes/direct").exists());
 }

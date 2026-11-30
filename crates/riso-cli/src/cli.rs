@@ -275,6 +275,10 @@ pub(crate) enum ThemeAction {
         /// print; accepting them is on you.
         #[arg(long)]
         trust: bool,
+        /// Take the source as a catalog name only, never as a git URL: how
+        /// the pickers hand over a pick from the index
+        #[arg(long, hide = true)]
+        from_catalog: bool,
     },
     /// Update installed themes from where they came from
     #[command(visible_alias = "u")]

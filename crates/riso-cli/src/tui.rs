@@ -85,7 +85,15 @@ pub fn run(what: What, purpose: Purpose, state: Option<std::path::PathBuf>) -> R
 fn install(name: &str, catalog: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let status = std::process::Command::new(exe)
-        .args(["theme", "install", name, "--catalog", catalog])
+        .args([
+            "theme",
+            "install",
+            "--from-catalog",
+            "--catalog",
+            catalog,
+            "--",
+            name,
+        ])
         .status()
         .map_err(|e| e.to_string())?;
     status

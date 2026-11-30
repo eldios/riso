@@ -58,7 +58,7 @@ pub fn run(what: What, purpose: Purpose) -> Result<(), String> {
             (
                 format!("catalog --catalog {url}"),
                 None,
-                format!("{exe} theme install --catalog {url}"),
+                format!("{exe} theme install --from-catalog --catalog {url} --"),
                 "true".to_owned(),
             )
         }
