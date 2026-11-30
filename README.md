@@ -60,7 +60,9 @@ the files your desktop reads.
   config. Run `riso config check` after installing: it lists what is
   missing and the exact line each application needs; `riso config wire`
   adds those lines for you, one confirmation per file, and
-  `riso restore` puts every touched file back.
+  `riso restore` puts every touched file back. Hyprland is wired only
+  through `~/.config/hypr/hyprland.lua` (Hyprland 0.55+), which riso
+  never creates; a hyprlang `hyprland.conf` is not wired.
 
 <details>
 <summary><strong>Arch and the Arch family</strong></summary>

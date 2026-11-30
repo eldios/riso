@@ -54,13 +54,28 @@ fn a_wired_lua_hyprland_config_passes() {
 }
 
 #[test]
-fn a_hyprlang_hyprland_config_still_gets_the_source_hint() {
+fn a_hyprlang_hyprland_config_is_named_and_left_unwired() {
     let sb = Sandbox::new();
     sb.fake_bin("Hyprland");
     sb.write(".config/hypr/hyprland.conf", "# mine\n");
     let run = sb.riso(&["config", "check", "hyprland"]);
     assert!(!run.status.success());
-    assert!(out(&run).contains("source = "));
+    assert!(out(&run).contains("is hyprlang"), "stdout: {}", out(&run));
+    assert!(!out(&run).contains("source = "), "stdout: {}", out(&run));
+    assert!(!out(&run).contains("pcall"), "stdout: {}", out(&run));
+
+    let run = sb.riso(&["config", "wire", "hyprland", "--yes"]);
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert!(
+        out(&run).contains("nothing is created"),
+        "stdout: {}",
+        out(&run)
+    );
+    assert!(!sb.home().join(".config/hypr/hyprland.lua").exists());
+    assert_eq!(
+        std::fs::read_to_string(sb.home().join(".config/hypr/hyprland.conf")).expect("read"),
+        "# mine\n"
+    );
 }
 
 #[test]

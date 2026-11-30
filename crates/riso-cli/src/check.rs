@@ -40,6 +40,8 @@ pub(crate) struct Wiring {
     pub(crate) conflict: Option<&'static str>,
     /// Comment syntax for the marker line, prefix and suffix.
     pub(crate) comment: (&'static str, &'static str),
+    /// Whether a missing config may be created holding the include alone.
+    pub(crate) create: bool,
 }
 
 /// `{}` marks where the fragment's absolute path lands.
@@ -54,6 +56,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: Some("[general]"),
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "kitty",
@@ -65,6 +68,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: None,
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "ghostty",
@@ -76,6 +80,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: None,
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "foot",
@@ -87,6 +92,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: Some("[main]"),
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "mako",
@@ -98,6 +104,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: true,
         conflict: None,
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "waybar",
@@ -109,17 +116,23 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: true,
         conflict: None,
         comment: ("/* ", " */"),
+        create: true,
     },
+    // Hyprland 0.55+ reads hyprland.lua instead of hyprland.conf when it
+    // exists, and riso renders only the Lua fragment, so only a Lua config
+    // is wired. A missing one is not created: holding riso's line alone,
+    // it would replace the user's whole hyprlang config.
     Wiring {
         app: "hyprland",
         binary: "Hyprland",
-        config: "hypr/hyprland.conf",
-        fragment: "hyprland.conf",
-        include: "source = {}",
+        config: "hypr/hyprland.lua",
+        fragment: "hyprland.lua",
+        include: "local ok, err = pcall(dofile, \"{}\")\nif err then print(err) end",
         link: false,
         prepend: false,
         conflict: None,
-        comment: ("# ", ""),
+        comment: ("-- ", ""),
+        create: false,
     },
     Wiring {
         app: "hyprlock",
@@ -131,6 +144,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: None,
         comment: ("# ", ""),
+        create: true,
     },
     Wiring {
         app: "btop",
@@ -142,6 +156,7 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: Some("color_theme"),
         comment: ("# ", ""),
+        create: true,
     },
     // Noctalia reads custom palettes from its own directory: the wiring
     // is a symlink to the fragment, and riso's apply hook makes the
@@ -156,31 +171,9 @@ pub(crate) const WIRINGS: &[Wiring] = &[
         prepend: false,
         conflict: None,
         comment: ("", ""),
+        create: true,
     },
 ];
-
-/// Hyprland 0.55+ loads hyprland.lua over hyprland.conf when it exists,
-/// and lua cannot source hyprlang: the wiring shifts to the lua fragment,
-/// guarded so a missing fragment never aborts the whole config.
-pub(crate) static HYPRLAND_LUA: Wiring = Wiring {
-    app: "hyprland",
-    binary: "Hyprland",
-    config: "hypr/hyprland.lua",
-    fragment: "hyprland.lua",
-    include: "local ok, err = pcall(dofile, \"{}\")\nif err then print(err) end",
-    link: false,
-    prepend: false,
-    conflict: None,
-    comment: ("-- ", ""),
-};
-
-/// The wiring the session will actually read.
-pub(crate) fn effective(wiring: &'static Wiring) -> &'static Wiring {
-    if wiring.app == "hyprland" && config_home().join(HYPRLAND_LUA.config).is_file() {
-        return &HYPRLAND_LUA;
-    }
-    wiring
-}
 
 pub(crate) fn on_path(binary: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
@@ -513,7 +506,6 @@ pub fn run(
 /// One application's wiring verdict: config present, fragment included,
 /// and the exact line to add when it is not.
 fn wire(wiring: &'static Wiring, current: &Path) -> Check {
-    let wiring = effective(wiring);
     let config = config_home().join(wiring.config);
     let fragment = current.join(wiring.fragment);
     let line = wiring
@@ -545,7 +537,13 @@ fn wire(wiring: &'static Wiring, current: &Path) -> Check {
         };
     }
 
-    let (ok, detail, hint) = if !config.is_file() {
+    let (ok, detail, hint) = if !config.is_file() && !wiring.create {
+        (
+            false,
+            missing_config(wiring, &config),
+            uncreated_hint(wiring),
+        )
+    } else if !config.is_file() {
         (
             false,
             format!("{} does not exist", config.display()),
@@ -568,6 +566,27 @@ fn wire(wiring: &'static Wiring, current: &Path) -> Check {
         detail,
         hint,
     }
+}
+
+/// Why a config riso does not create is missing, naming a hyprlang
+/// Hyprland config riso leaves alone.
+pub(crate) fn missing_config(wiring: &Wiring, config: &Path) -> String {
+    let hyprlang = config.with_extension("conf");
+    if wiring.app == "hyprland" && hyprlang.is_file() {
+        return format!(
+            "{} is hyprlang; riso themes Hyprland 0.55+ through {}, which does not exist",
+            hyprlang.display(),
+            config.display()
+        );
+    }
+    format!("{} does not exist", config.display())
+}
+
+fn uncreated_hint(wiring: &Wiring) -> String {
+    format!(
+        "riso does not create it; once it exists, riso config wire {} adds its line",
+        wiring.app
+    )
 }
 
 /// The human rendering: a bold green V or red X per line, hints indented

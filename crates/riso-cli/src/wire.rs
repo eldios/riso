@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::check::{config_home, effective, includes_riso, on_path, Wiring, WIRINGS};
+use crate::check::{config_home, includes_riso, missing_config, on_path, Wiring, WIRINGS};
 
 const MARKER: &str = "added by riso config wire; riso restore puts this file back";
 
@@ -30,6 +30,8 @@ pub enum Action {
     Manual,
     /// A declaratively managed system: configs are not riso's to edit.
     Declarative,
+    /// The config is missing and is not riso's to create; `text` says why.
+    Missing,
 }
 
 #[derive(Debug, Serialize)]
@@ -73,9 +75,18 @@ pub fn declarative_system() -> bool {
 }
 
 fn plan_one(wiring: &'static Wiring, current: &Path, declarative: bool) -> Plan {
-    let wiring = effective(wiring);
     let config = config_home().join(wiring.config);
     let text = text_for(wiring, current);
+
+    if !wiring.create && std::fs::symlink_metadata(&config).is_err() {
+        return Plan {
+            app: wiring.app.to_owned(),
+            text: missing_config(wiring, &config),
+            config,
+            action: Action::Missing,
+            target: current.join(wiring.fragment),
+        };
+    }
 
     let already_linked = wiring.link
         && std::fs::read_link(&config).is_ok_and(|target| target == current.join(wiring.fragment));
@@ -204,6 +215,7 @@ pub fn describe(plan: &Plan) -> String {
             "{}: declarative system, nothing is edited; carry this into your configuration:",
             plan.app
         ),
+        Action::Missing => format!("{}: {}; nothing is created", plan.app, plan.text),
     }
 }
 
@@ -356,16 +368,35 @@ mod tests {
     }
 
     #[test]
-    fn a_hyprlang_hyprland_config_keeps_the_source_wiring() {
+    fn a_hyprlang_hyprland_config_is_not_wired() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(dir.path().join("hypr")).expect("mkdir");
         std::fs::write(dir.path().join("hypr/hyprland.conf"), "# mine\n").expect("write");
         let plan = with_home(dir.path(), || {
             plan_one(wiring("hyprland"), Path::new("/s"), false)
         });
-        assert_eq!(plan.action, Action::Append);
-        assert!(plan.config.ends_with("hypr/hyprland.conf"));
-        assert!(plan.text.contains("source = /s/hyprland.conf"));
+        assert_eq!(plan.action, Action::Missing);
+        assert!(!actionable(&plan));
+        assert!(plan.text.contains("is hyprlang"), "{}", plan.text);
+        assert!(!plan.text.contains("source"), "{}", plan.text);
+        let declarative = with_home(dir.path(), || {
+            plan_one(wiring("hyprland"), Path::new("/s"), true)
+        });
+        assert_eq!(declarative.action, Action::Missing);
+    }
+
+    #[test]
+    fn no_hyprland_config_at_all_is_not_created() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plan = with_home(dir.path(), || {
+            plan_one(wiring("hyprland"), Path::new("/s"), false)
+        });
+        assert_eq!(plan.action, Action::Missing);
+        assert!(
+            plan.text.ends_with("hyprland.lua does not exist"),
+            "{}",
+            plan.text
+        );
     }
 
     #[test]

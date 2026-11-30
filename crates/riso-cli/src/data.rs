@@ -272,7 +272,12 @@ pub(crate) fn run(
     }
     let rows = match what {
         "backgrounds" => background_rows(&state),
-        "catalog" => catalog_rows(&riso_core::reload::ProcessExecutor, catalog),
+        "catalog" => {
+            // Refused before the picker reads rows: an empty list would look
+            // like a catalog with no themes.
+            catalog::check_index_url(catalog).map_err(|e| e.to_string())?;
+            catalog_rows(&riso_core::reload::ProcessExecutor, catalog)
+        }
         _ => theme_rows(theme_dirs),
     };
     for row in rows {

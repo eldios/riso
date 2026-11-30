@@ -142,6 +142,12 @@ fn a_catalog_curl_would_read_as_a_url_list_is_refused() {
     let report: serde_json::Value = serde_json::from_str(&out(&check)).expect("json");
     assert_eq!(report[0]["ok"], false, "{report}");
     assert!(out(&data).trim().is_empty(), "stdout: {}", out(&data));
+    assert!(!data.status.success());
+    assert!(
+        err(&data).contains("starts with '@'"),
+        "stderr: {}",
+        err(&data)
+    );
     assert!(
         err(&install).contains("starts with '@'"),
         "stderr: {}",
