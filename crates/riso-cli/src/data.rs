@@ -135,11 +135,23 @@ fn preview_target<'a>(cache: &Path, entry: &'a catalog::Entry) -> Option<(&'a st
 }
 
 fn fetch_preview(url: &str, target: &Path) -> Option<PathBuf> {
-    if target.is_file() {
+    // Only a plain file is a preview this cache wrote; a link is replaced.
+    if std::fs::symlink_metadata(target).is_ok_and(|meta| meta.is_file()) {
         return Some(target.to_path_buf());
     }
-    std::fs::create_dir_all(target.parent()?).ok()?;
-    let status = std::process::Command::new("curl")
+    let dir = target.parent()?;
+    std::fs::create_dir_all(dir).ok()?;
+    // Downloaded beside the target, then renamed over it: a cut download
+    // is never shown, and the rename replaces a link instead of following it.
+    let name = target.file_name()?.to_string_lossy();
+    let partial = dir.join(format!(".{name}.part-{}", std::process::id()));
+    let _ = std::fs::remove_file(&partial);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .ok()?;
+    let fetched = std::process::Command::new("curl")
         .args([
             "--fail",
             "--silent",
@@ -152,12 +164,16 @@ fn fetch_preview(url: &str, target: &Path) -> Option<PathBuf> {
             "10",
             "--output",
         ])
-        .arg(target)
+        .arg(&partial)
         .arg("--url")
         .arg(url)
         .status()
-        .ok()?;
-    status.success().then(|| target.to_path_buf())
+        .is_ok_and(|status| status.success());
+    if fetched && std::fs::rename(&partial, target).is_ok() {
+        return Some(target.to_path_buf());
+    }
+    let _ = std::fs::remove_file(&partial);
+    None
 }
 
 /// The wallpaper in use, when the link resolves.
@@ -211,6 +227,22 @@ mod tests {
             yanked: None,
             preview: Some(preview.to_owned()),
         }
+    }
+
+    #[test]
+    fn a_link_in_the_cache_is_never_taken_for_a_preview() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = dir.path().join("outside.png");
+        std::fs::write(&outside, "theirs").expect("write");
+        let cache = dir.path().join("previews");
+        std::fs::create_dir_all(&cache).expect("mkdir");
+        let target = cache.join("nord.png");
+        std::os::unix::fs::symlink(&outside, &target).expect("symlink");
+
+        // Nothing listens there: the download fails and nothing is shown.
+        assert_eq!(fetch_preview("https://127.0.0.1:1/p.png", &target), None);
+        assert_eq!(std::fs::read_to_string(&outside).expect("read"), "theirs");
+        assert_eq!(std::fs::read_dir(&cache).expect("read_dir").count(), 1);
     }
 
     #[test]
