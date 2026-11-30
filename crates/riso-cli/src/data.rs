@@ -146,11 +146,14 @@ fn fetch_preview(url: &str, target: &Path) -> Option<PathBuf> {
     let name = target.file_name()?.to_string_lossy();
     let partial = dir.join(format!(".{name}.part-{}", std::process::id()));
     let _ = std::fs::remove_file(&partial);
-    std::fs::OpenOptions::new()
+    // curl writes to the file opened here, never to whatever the name holds
+    // by the time it starts.
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&partial)
         .ok()?;
+    let written = file.metadata().ok()?;
     let fetched = std::process::Command::new("curl")
         .args([
             "--fail",
@@ -162,18 +165,29 @@ fn fetch_preview(url: &str, target: &Path) -> Option<PathBuf> {
             "=https",
             "--max-time",
             "10",
-            "--output",
         ])
-        .arg(&partial)
         .arg("--url")
         .arg(url)
+        .stdout(file)
         .status()
         .is_ok_and(|status| status.success());
     if fetched && std::fs::rename(&partial, target).is_ok() {
-        return Some(target.to_path_buf());
+        // The name may have been swapped before the rename: only the file
+        // curl wrote is a preview.
+        if is_same_file(target, &written) {
+            return Some(target.to_path_buf());
+        }
+        let _ = std::fs::remove_file(target);
+        return None;
     }
     let _ = std::fs::remove_file(&partial);
     None
+}
+
+fn is_same_file(path: &Path, opened: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.dev() == opened.dev() && meta.ino() == opened.ino())
 }
 
 /// The wallpaper in use, when the link resolves.

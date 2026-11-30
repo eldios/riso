@@ -92,6 +92,84 @@ fn a_preview_lands_only_in_the_preview_cache() {
     assert!(!out(&run).contains("outside"), "stdout: {}", out(&run));
 }
 
+/// A curl that serves the index, and for a preview first swaps riso's
+/// partial file for a link to `outside.png`, the way anyone who can write
+/// in the cache could between its creation and the download.
+const SWAPPING_CURL: &str = r#"#!/bin/sh
+for arg; do url=$arg; done
+case "$url" in
+    file://*) cat "${url#file://}"; exit 0 ;;
+esac
+for partial in "$HOME"/.cache/riso/previews/.*.part-*; do
+    rm -f "$partial"
+    ln -s "$HOME/outside.png" "$partial"
+done
+output=
+previous=
+for arg; do
+    [ "$previous" = --output ] && output=$arg
+    previous=$arg
+done
+if [ -n "$output" ]; then printf img > "$output"; else printf img; fi
+"#;
+
+#[test]
+fn a_preview_download_never_writes_through_a_swapped_partial_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    for tool in ["cat", "rm", "ln"] {
+        sb.real_bin(tool);
+    }
+    let curl = sb.write("bin/curl", SWAPPING_CURL);
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let outside = sb.write("outside.png", "theirs");
+    let index = sb.write(
+        "mirror/index.json",
+        r#"{"themes":[{"name":"nord","repo":"https://example.invalid/n.git","preview":"https://example.invalid/p.png"}]}"#,
+    );
+    let url = format!("file://{}", index.display());
+
+    let run = sb.riso(&["carousel-data", "catalog", "--catalog", &url]);
+
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    assert_eq!(std::fs::read_to_string(&outside).expect("read"), "theirs");
+    let target = sb.home().join(".cache/riso/previews/nord.png");
+    assert!(
+        std::fs::symlink_metadata(&target).map_or(true, |meta| meta.is_file()),
+        "the preview is a link"
+    );
+    assert!(!out(&run).contains("nord.png"), "stdout: {}", out(&run));
+}
+
+#[test]
+fn a_downloaded_preview_is_cached_and_shown() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    sb.real_bin("cat");
+    let curl = sb.write(
+        "bin/curl",
+        "#!/bin/sh\nfor arg; do url=$arg; done\n\
+         case \"$url\" in file://*) cat \"${url#file://}\"; exit 0 ;; esac\nprintf img\n",
+    );
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let index = sb.write(
+        "mirror/index.json",
+        r#"{"themes":[{"name":"nord","repo":"https://example.invalid/n.git","preview":"https://example.invalid/p.png"}]}"#,
+    );
+    let url = format!("file://{}", index.display());
+
+    let run = sb.riso(&["carousel-data", "catalog", "--catalog", &url]);
+
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let target = sb.home().join(".cache/riso/previews/nord.png");
+    assert_eq!(std::fs::read_to_string(&target).expect("read"), "img");
+    assert!(
+        out(&run).contains(&target.display().to_string()),
+        "stdout: {}",
+        out(&run)
+    );
+}
+
 #[test]
 fn a_catalog_entry_must_point_at_an_https_repository() {
     let sb = Sandbox::new();

@@ -43,6 +43,7 @@ install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_datadir}/doc/%{name}/READM
 - restore and uninstall never lose an original: an unreadable registry stops them, and copies no longer collide
 - theme install validates a clone before it appears; theme update validates a new revision before checking it out, keeps local edits and untracked files, and keeps a pinned theme the catalog cannot vouch for
 - the pickers offer only catalog entries install accepts, and hand the pick over as a catalog name
+- a catalog preview is downloaded into the file riso created, and shown only if it is still that file
 - a theme whose palette is alacritty.toml alone installs with --trust and hands the shell a colors.toml
 - theme set finishes the background command, hooks and plugins when the desktop cannot be told, and -o json prints one document
 - the pickers refuse options they do not pass on; backgrounds mode is documented as a recorded preference
