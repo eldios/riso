@@ -135,7 +135,10 @@ impl Finding {
 pub fn validate(theme_dir: &Path) -> Result<Vec<Finding>, IoError> {
     let mut findings = Vec::new();
 
-    if !theme_dir.join("colors.toml").is_file() {
+    if !crate::catalog::THEME_FILES
+        .iter()
+        .any(|file| theme_dir.join(file).is_file())
+    {
         findings.push(Finding::NoPalette);
     }
     if !has_license(theme_dir)? {
@@ -726,6 +729,18 @@ mod tests {
         assert!(findings(&path)
             .iter()
             .any(|f| matches!(f, Finding::Symlink(_))));
+    }
+
+    #[test]
+    fn an_alacritty_palette_is_a_palette() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = theme(dir.path());
+        std::fs::remove_file(path.join("colors.toml")).expect("rm");
+        std::fs::write(path.join("alacritty.toml"), "[colors.normal]\n").expect("write");
+
+        let found = findings(&path);
+        assert!(!found.contains(&Finding::NoPalette), "{found:?}");
+        assert_eq!(not_allowed(&path), [PathBuf::from("alacritty.toml")]);
     }
 
     #[test]

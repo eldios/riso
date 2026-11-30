@@ -64,9 +64,15 @@ fn install(
     }
     // A plugin is code: cloning it is the moment to say so.
     eprintln!("riso: a plugin runs as code on your machine; review {repo} before enabling it");
-    let path =
-        catalog::install_from_git(&ProcessExecutor, &repo, None, &name, &into, "manifest.toml")
-            .map_err(|e| e.to_string())?;
+    let path = catalog::install_from_git(
+        &ProcessExecutor,
+        &repo,
+        None,
+        &name,
+        &into,
+        &["manifest.toml"],
+    )
+    .map_err(|e| e.to_string())?;
     if !emit(
         output,
         &serde_json::json!({ "installed": name, "path": path }),

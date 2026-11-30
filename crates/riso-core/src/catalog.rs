@@ -14,6 +14,10 @@ use crate::reload::{Executor, ReloadError};
 
 const PALETTE_FILE: &str = "colors.toml";
 
+/// The files that make a directory a theme: its palette, or a terminal
+/// config the palette is derived from.
+pub const THEME_FILES: &[&str] = &[PALETTE_FILE, "alacritty.toml"];
+
 #[derive(Debug, Error)]
 pub enum CatalogError {
     #[error("catalog index is not valid JSON: {0}")]
@@ -28,8 +32,10 @@ pub enum CatalogError {
     Unusable { name: String, why: &'static str },
     #[error("'{0}' names no commit in the repository")]
     Revision(String),
-    #[error("'{0}' does not look like a theme: no colors.toml")]
-    NotATheme(PathBuf),
+    #[error("'{0}' is not what was asked for: it has none of {1:?}")]
+    NotATheme(PathBuf, &'static [&'static str]),
+    #[error("'{0}' has local changes; commit or discard them to update")]
+    LocalChanges(PathBuf),
     #[error("'{0}' was installed by a package manager and is read-only to riso")]
     ReadOnly(PathBuf),
     #[error(transparent)]
@@ -269,11 +275,13 @@ pub fn installed(theme_dirs: &[PathBuf], writable: Option<&Path>) -> Vec<Install
         };
         for entry in entries.filter_map(Result::ok) {
             let path = entry.path();
-            if !path.join(PALETTE_FILE).is_file() && !path.join("alacritty.toml").is_file() {
+            if !THEME_FILES.iter().any(|file| path.join(file).is_file()) {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if found.iter().any(|other| other.name == name) {
+            // A hidden directory is no theme: it is where an install is
+            // cloned and judged before it may be one.
+            if name.starts_with('.') || found.iter().any(|other| other.name == name) {
                 continue;
             }
             found.push(Installed {
@@ -293,15 +301,15 @@ pub fn installed(theme_dirs: &[PathBuf], writable: Option<&Path>) -> Vec<Install
 /// Cloning is delegated to git rather than reimplemented: it is the one tool
 /// every system already has for this, and it handles the protocols, the
 /// authentication and the pinning.
-/// `expect` names the file that proves the clone is what was asked for:
-/// `colors.toml` for a theme, `manifest.toml` for a plugin.
+/// `expect` names the files, any one of which proves the clone is what was
+/// asked for: `THEME_FILES` for a theme, `manifest.toml` for a plugin.
 pub fn install_from_git(
     exec: &dyn Executor,
     repo: &str,
     rev: Option<&str>,
     name: &str,
     into: &Path,
-    expect: &str,
+    expect: &'static [&'static str],
 ) -> Result<PathBuf, CatalogError> {
     let destination = into.join(name);
     if destination.exists() {
@@ -343,11 +351,11 @@ pub fn install_from_git(
         }
     }
 
-    // A clone missing that file is not what was asked for, and leaving it
+    // A clone missing those files is not what was asked for, and leaving it
     // behind would make it show up in every later listing.
-    if !destination.join(expect).is_file() {
+    if !expect.iter().any(|file| destination.join(file).is_file()) {
         let _ = std::fs::remove_dir_all(&destination);
-        return Err(CatalogError::NotATheme(destination));
+        return Err(CatalogError::NotATheme(destination, expect));
     }
 
     Ok(destination)
@@ -384,6 +392,14 @@ pub fn update_from_git(
 
     if !theme_dir.join(".git").exists() {
         return Ok(Updated::NotAClone);
+    }
+    // Both paths below move tracked files: an edit made by hand would be
+    // overwritten or carried along, so it stops the update instead.
+    if !git(&["status", "--porcelain", "--untracked-files=no"])?
+        .trim()
+        .is_empty()
+    {
+        return Err(CatalogError::LocalChanges(theme_dir.to_path_buf()));
     }
     let from = git(&["rev-parse", "HEAD"])?.trim().to_owned();
 
@@ -432,6 +448,22 @@ fn commit_of(
         return Err(CatalogError::Revision(rev.to_owned()));
     }
     Ok(commit.to_owned())
+}
+
+/// Whether a clone sits on a commit rather than a branch, which is how a
+/// pinned install leaves it.
+pub fn is_detached(exec: &dyn Executor, theme_dir: &Path) -> bool {
+    exec.capture(
+        "git",
+        &[
+            "-C".to_owned(),
+            theme_dir.to_string_lossy().into_owned(),
+            "symbolic-ref".to_owned(),
+            "--quiet".to_owned(),
+            "HEAD".to_owned(),
+        ],
+    )
+    .is_err()
 }
 
 /// Put a theme back to the revision it was on before an update.
@@ -499,6 +531,20 @@ mod tests {
     use super::*;
     use crate::reload::RecordingExecutor;
 
+    fn git(cwd: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{args:?}: {:?}", out);
+    }
+
     fn theme_at(dir: &Path, name: &str) {
         let path = dir.join(name);
         std::fs::create_dir_all(&path).expect("mkdir");
@@ -512,19 +558,6 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let origin = dir.path().join("origin");
         std::fs::create_dir_all(&origin).expect("mkdir");
-        let git = |cwd: &Path, args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(cwd)
-                .args(args)
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@t")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@t")
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "{args:?}: {:?}", out);
-        };
         git(&origin, &["init", "--quiet"]);
         std::fs::write(origin.join("colors.toml"), "background = \"#000\"\n").expect("write");
         git(&origin, &["add", "-A"]);
@@ -566,6 +599,38 @@ mod tests {
         assert_eq!(
             update_from_git(&exec, &plain, None).expect("plain"),
             Updated::NotAClone
+        );
+    }
+
+    #[test]
+    fn an_update_leaves_a_theme_with_local_changes_alone() {
+        use crate::reload::ProcessExecutor;
+        let exec = ProcessExecutor;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let origin = dir.path().join("origin");
+        theme_at(dir.path(), "origin");
+        git(&origin, &["init", "--quiet"]);
+        git(&origin, &["add", "-A"]);
+        git(
+            &origin,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "one"],
+        );
+        git(
+            dir.path(),
+            &["clone", "--quiet", origin.to_str().unwrap(), "theme"],
+        );
+        let clone = dir.path().join("theme");
+        std::fs::write(clone.join(PALETTE_FILE), "background = \"#123456\"\n").expect("edit");
+
+        let result = update_from_git(&exec, &clone, None);
+
+        assert!(
+            matches!(result, Err(CatalogError::LocalChanges(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(clone.join(PALETTE_FILE)).expect("read"),
+            "background = \"#123456\"\n"
         );
     }
 
@@ -731,7 +796,7 @@ mod tests {
             Some("v1.2.0"),
             "rose-pine",
             dir.path(),
-            PALETTE_FILE,
+            THEME_FILES,
         );
 
         assert!(
@@ -749,7 +814,7 @@ mod tests {
             Some("v1"),
             "seeded2",
             empty.path(),
-            PALETTE_FILE,
+            THEME_FILES,
         );
         let calls = recorder.calls();
         assert!(
@@ -777,7 +842,7 @@ mod tests {
             Some("v1"),
             "pinned",
             dir.path(),
-            PALETTE_FILE,
+            THEME_FILES,
         );
 
         let destination = dir.path().join("pinned");
@@ -812,7 +877,7 @@ mod tests {
             Some("v1"),
             "pinned",
             dir.path(),
-            PALETTE_FILE,
+            THEME_FILES,
         );
 
         assert!(
@@ -829,7 +894,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".git")).expect("mkdir");
         let recorder = RecordingExecutor::default();
         let from = "fedcba9876543210fedcba9876543210fedcba98";
-        recorder.will_output(&[from, "", &format!("{SHA}\n"), "", SHA]);
+        recorder.will_output(&["", from, "", &format!("{SHA}\n"), "", SHA]);
 
         let updated = update_from_git(&recorder, dir.path(), Some("v2")).expect("update");
 
@@ -841,8 +906,8 @@ mod tests {
             }
         );
         let calls = recorder.calls();
-        assert!(calls[2].ends_with("rev-parse --verify --quiet --end-of-options v2^{commit}"));
-        assert!(calls[3].ends_with(&format!("checkout --quiet {SHA}")));
+        assert!(calls[3].ends_with("rev-parse --verify --quiet --end-of-options v2^{commit}"));
+        assert!(calls[4].ends_with(&format!("checkout --quiet {SHA}")));
     }
 
     #[test]
@@ -874,6 +939,41 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_clone_whose_palette_is_an_alacritty_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seeded = dir.path().join("legacy");
+        std::fs::create_dir_all(&seeded).expect("mkdir");
+        std::fs::write(seeded.join("alacritty.toml"), "[colors.normal]\n").expect("write");
+        // The recorder clones nothing: seed under another name, then move
+        // it where the clone would land once the existence check passed.
+        let recorder = RecordingExecutor::default();
+        let staged = dir.path().join("staged");
+        std::fs::rename(&seeded, &staged).expect("mv");
+        struct Seeding<'a>(&'a Path, &'a Path, RecordingExecutor);
+        impl crate::reload::Executor for Seeding<'_> {
+            fn run(&self, p: &str, a: &[String]) -> Result<(), ReloadError> {
+                self.2.run(p, a)
+            }
+            fn capture(&self, p: &str, a: &[String]) -> Result<String, ReloadError> {
+                std::fs::rename(self.0, self.1).expect("seed clone");
+                self.2.capture(p, a)
+            }
+        }
+        let exec = Seeding(&staged, &dir.path().join("legacy"), recorder);
+
+        let result = install_from_git(
+            &exec,
+            "https://x/y.git",
+            None,
+            "legacy",
+            dir.path(),
+            THEME_FILES,
+        );
+
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn clones_shallow_when_nothing_is_pinned() {
         let dir = tempfile::tempdir().expect("tempdir");
         let recorder = RecordingExecutor::default();
@@ -883,7 +983,7 @@ mod tests {
             None,
             "shallow",
             dir.path(),
-            PALETTE_FILE,
+            THEME_FILES,
         );
 
         assert!(recorder.calls()[0].contains("--depth=1"));
@@ -900,10 +1000,10 @@ mod tests {
             None,
             "empty",
             dir.path(),
-            PALETTE_FILE,
+            THEME_FILES,
         );
 
-        assert!(matches!(result, Err(CatalogError::NotATheme(_))));
+        assert!(matches!(result, Err(CatalogError::NotATheme(..))));
         assert!(
             !dir.path().join("empty").exists(),
             "the failed clone is cleaned up"
@@ -943,7 +1043,7 @@ mod tests {
             Some("v9.9.9"),
             "pinned",
             empty.path(),
-            PALETTE_FILE,
+            THEME_FILES,
         );
 
         assert!(matches!(result, Err(CatalogError::Fetch(_))));

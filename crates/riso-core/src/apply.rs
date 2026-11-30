@@ -230,6 +230,7 @@ fn build(
     for source in sources {
         copy_tree(source, staging)?;
     }
+    write_derived_palette(staging)?;
 
     let (palette, warnings) = load_palette(staging)?;
     let report = render_theme(
@@ -244,6 +245,23 @@ fn build(
     )?;
 
     Ok((report, warnings))
+}
+
+/// Give a theme that carries its palette as `alacritty.toml` alone a
+/// `colors.toml`, since that file is what the shell and every consumer
+/// reading the applied theme from disk look for.
+fn write_derived_palette(staging: &Path) -> Result<(), ApplyError> {
+    let palette = staging.join(PALETTE_FILE);
+    if palette.exists() {
+        return Ok(());
+    }
+    let derived = std::fs::read_to_string(staging.join("alacritty.toml"))
+        .ok()
+        .and_then(|text| crate::alacritty::derive_palette(&text));
+    if let Some(derived) = derived {
+        crate::atomic::write_atomic(&palette, &derived)?;
+    }
+    Ok(())
 }
 
 /// Choose the theme's next wallpaper and point the current-background link at
@@ -638,6 +656,20 @@ mod tests {
         );
         assert!(!applied.join(".gitignore").exists());
     }
+
+    #[test]
+    fn a_palette_derived_from_alacritty_toml_is_written_for_the_shell() {
+        let f = fixture();
+        write(&f.system.join("legacy/alacritty.toml"), ALACRITTY);
+
+        apply(&request(&f, "legacy"), &RecordingExecutor::default()).expect("apply");
+
+        let colors = std::fs::read_to_string(f.state.join("current/theme/colors.toml"))
+            .expect("colors.toml written");
+        assert!(colors.contains("accent = \"#0000ff\""), "{colors}");
+    }
+
+    const ALACRITTY: &str = "[colors.normal]\nblack = \"#111111\"\nred = \"#ff0000\"\ngreen = \"#00ff00\"\nyellow = \"#ffff00\"\nblue = \"#0000ff\"\nmagenta = \"#ff00ff\"\ncyan = \"#00ffff\"\nwhite = \"#eeeeee\"\n";
 
     #[test]
     fn backgrounds_from_a_tree_beneath_the_theme_join_it_and_lose_to_its_own() {

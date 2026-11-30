@@ -266,3 +266,52 @@ fn update_rechecks_an_installed_theme_even_when_its_origin_is_gone() {
     assert!(needs.contains("hyprlock.conf"), "{row}");
     assert_eq!(std::fs::read_to_string(&installed).expect("read"), before);
 }
+
+#[test]
+fn a_pinned_theme_stays_put_when_the_catalog_cannot_be_reached() {
+    let sb = Sandbox::new();
+    sb.real_bin("git");
+    let origin = sb.git_theme_repo("pinned");
+    let themes = sb.home().join(".config/riso/themes");
+    std::fs::create_dir_all(&themes).expect("mkdir");
+    let clone = themes.join("pinned");
+    let status = std::process::Command::new("git")
+        .args(["clone", "--quiet"])
+        .arg(&origin)
+        .arg(&clone)
+        .status()
+        .expect("git");
+    assert!(status.success());
+    // What a pinned install leaves: the commit checked out, no branch.
+    let head = || {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("git");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let pinned = head();
+    sb.git(&clone, &["checkout", "--quiet", "--detach"]);
+    std::fs::write(origin.join("README.md"), "newer\n").expect("write");
+    sb.git(&origin, &["add", "."]);
+    sb.git(&origin, &["commit", "-q", "-m", "newer"]);
+
+    let run = sb.riso(&[
+        "theme",
+        "update",
+        "pinned",
+        "--catalog",
+        "file:///nonexistent/index.json",
+    ]);
+
+    assert!(!run.status.success(), "stdout: {}", out(&run));
+    assert_eq!(head(), pinned, "the pin was dropped for the origin's tip");
+    assert!(
+        format!("{}{}", out(&run), err(&run)).contains("pinned"),
+        "stdout: {} stderr: {}",
+        out(&run),
+        err(&run)
+    );
+}

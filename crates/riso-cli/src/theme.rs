@@ -343,28 +343,39 @@ fn install(
     if !catalog::is_safe_name(&name) {
         return Err(format!("'{name}' is not usable as a directory name"));
     }
-    let path = catalog::install_from_git(
+    let path = into.join(&name);
+    if path.exists() {
+        return Err(catalog::CatalogError::Installed(name).to_string());
+    }
+    // Cloned and judged under a hidden name, which no listing and no
+    // theme set sees, and moved into place only once it passed.
+    let staging = format!(".{name}.riso-install-{}", std::process::id());
+    let staged = catalog::install_from_git(
         &ProcessExecutor,
         &repo,
         rev.as_deref(),
-        &name,
+        &staging,
         &into,
-        "colors.toml",
+        catalog::THEME_FILES,
     )
     .map_err(|e| e.to_string())?;
+    let discard = |error: String| {
+        let _ = std::fs::remove_dir_all(&staged);
+        error
+    };
 
     // The same gate the catalog runs, because this theme may never have
     // passed through one: a clone straight from a git URL is exactly the
     // case the client-side check exists for. Only the findings that make
     // a theme unsafe matter here; catalog policy (the licence) belongs
     // to `theme validate` and the CI that runs it.
-    let fatal = fatal_findings(&path, &name, false)?;
+    let fatal = fatal_findings(&staged, &name, false).map_err(discard)?;
     if fatal > 0 && !trust {
-        let _ = std::fs::remove_dir_all(&path);
-        return Err(format!(
+        return Err(discard(format!(
             "'{name}' is not just data: {fatal} finding(s) make it unsafe, nothing was installed; --trust installs it anyway"
-        ));
+        )));
     }
+    std::fs::rename(&staged, &path).map_err(|e| discard(format!("{}: {e}", path.display())))?;
     if fatal > 0 {
         eprintln!("riso: kept on your say-so: --trust accepted {fatal} finding(s)");
     }
@@ -477,7 +488,14 @@ fn update_one(
         }
         catalog::Updated::Moved { from, to } => {
             voice.progress(&format!("validating {}... ", short(&to)));
-            let fatal = fatal_findings(path, theme, voice.quiet)?;
+            // A theme the gate could not read is not one it passed.
+            let fatal = match fatal_findings(path, theme, voice.quiet) {
+                Ok(fatal) => fatal,
+                Err(error) => {
+                    catalog::rollback(&ProcessExecutor, path, &from).map_err(|e| e.to_string())?;
+                    return Err(error);
+                }
+            };
             if fatal > 0 && !trust {
                 tally.failed += 1;
                 catalog::rollback(&ProcessExecutor, path, &from).map_err(|e| e.to_string())?;
@@ -575,6 +593,21 @@ fn update(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         voice.progress(&format!("[{}/{total}] {theme}: fetching... ", i + 1));
+        // A pinned install sits on a commit; without the catalog there is
+        // no telling whether that pin still holds, and the origin's tip is
+        // not an answer.
+        if index.is_none()
+            && path.join(".git").exists()
+            && catalog::is_detached(&ProcessExecutor, path)
+        {
+            tally.failed += 1;
+            let why = "pinned by the catalog, which could not be reached; kept as is";
+            voice.problem(theme.as_str(), why, why);
+            tally
+                .report
+                .push(serde_json::json!({ "theme": theme, "result": "failed" }));
+            continue;
+        }
         let entry = index.as_ref().and_then(|i| i.find(&theme));
         match entry.map(catalog::Entry::pin).transpose() {
             Ok(rev) => update_one(path, &theme, rev.flatten(), trust, &voice, &mut tally)?,
