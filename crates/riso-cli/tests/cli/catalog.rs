@@ -92,6 +92,29 @@ fn config_check_probes_the_catalog_the_option_names() {
 }
 
 #[test]
+fn config_check_hands_curl_a_dashed_catalog_as_an_address() {
+    let sb = Sandbox::new();
+    sb.real_bin("curl");
+    let reachable = sb.write("served/index.json", "{}");
+    let config = sb.write(
+        "curl-config",
+        &format!("url = \"file://{}\"\n", reachable.display()),
+    );
+    let dashed = format!("-K{}", config.display());
+
+    let option = format!("--catalog={dashed}");
+    let run = sb.riso(&["config", "check", "catalog", &option, "-o", "json"]);
+
+    let report: serde_json::Value = serde_json::from_str(&out(&run)).expect("json");
+    let check = &report[0];
+    assert_eq!(check["detail"], dashed.as_str(), "{report}");
+    assert_eq!(
+        check["ok"], false,
+        "curl read the catalog as an option: {report}"
+    );
+}
+
+#[test]
 fn a_preview_lands_only_in_the_preview_cache() {
     let sb = Sandbox::new();
     sb.real_bin("curl");

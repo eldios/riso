@@ -426,6 +426,7 @@ fn catalog_check(catalog_url: &str) -> Check {
             "-fsI",
             "--max-time",
             "10",
+            "--url",
             catalog_url,
         ])
         .output()
