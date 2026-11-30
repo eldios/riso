@@ -136,7 +136,7 @@ fn preview_target<'a>(cache: &Path, entry: &'a catalog::Entry) -> Option<(&'a st
 
 fn fetch_preview(url: &str, target: &Path) -> Option<PathBuf> {
     // Only a plain file is a preview this cache wrote; a link is replaced.
-    if std::fs::symlink_metadata(target).is_ok_and(|meta| meta.is_file()) {
+    if is_plain_file(target) {
         return Some(target.to_path_buf());
     }
     let dir = target.parent()?;
@@ -153,7 +153,6 @@ fn fetch_preview(url: &str, target: &Path) -> Option<PathBuf> {
         .create_new(true)
         .open(&partial)
         .ok()?;
-    let written = file.metadata().ok()?;
     let fetched = std::process::Command::new("curl")
         .args([
             catalog::CURL_NO_CURLRC,
@@ -173,9 +172,9 @@ fn fetch_preview(url: &str, target: &Path) -> Option<PathBuf> {
         .status()
         .is_ok_and(|status| status.success());
     if fetched && std::fs::rename(&partial, target).is_ok() {
-        // The name may have been swapped before the rename: only the file
-        // curl wrote is a preview.
-        if is_same_file(target, &written) {
+        // The partial name may have been swapped for a link before the
+        // rename. A plain file is kept, whichever download wrote it.
+        if is_plain_file(target) {
             return Some(target.to_path_buf());
         }
         let _ = std::fs::remove_file(target);
@@ -185,10 +184,8 @@ fn fetch_preview(url: &str, target: &Path) -> Option<PathBuf> {
     None
 }
 
-fn is_same_file(path: &Path, opened: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.dev() == opened.dev() && meta.ino() == opened.ino())
+fn is_plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 /// The wallpaper in use, when the link resolves.

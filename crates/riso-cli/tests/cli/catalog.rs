@@ -117,17 +117,23 @@ fn a_preview_lands_only_in_the_preview_cache() {
     assert!(!out(&run).contains("outside"), "stdout: {}", out(&run));
 }
 
-/// A curl that serves the index, and for a preview first swaps riso's
-/// partial file for a link to `outside.png`, the way anyone who can write
-/// in the cache could between its creation and the download.
-const SWAPPING_CURL: &str = r#"#!/bin/sh
+/// A curl that serves the index, and for a preview first replaces riso's
+/// partial file with what `swap` puts at `$partial`: a link, the way anyone
+/// who can write in the cache could, or another download's file.
+fn swapping_curl(sb: &Sandbox, swap: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    for tool in ["cat", "rm", "ln"] {
+        sb.real_bin(tool);
+    }
+    let script = format!(
+        r#"#!/bin/sh
 for arg; do url=$arg; done
 case "$url" in
-    file://*) cat "${url#file://}"; exit 0 ;;
+    file://*) cat "${{url#file://}}"; exit 0 ;;
 esac
 for partial in "$HOME"/.cache/riso/previews/.*.part-*; do
     rm -f "$partial"
-    ln -s "$HOME/outside.png" "$partial"
+    {swap}
 done
 output=
 previous=
@@ -136,23 +142,26 @@ for arg; do
     previous=$arg
 done
 if [ -n "$output" ]; then printf img > "$output"; else printf img; fi
-"#;
-
-#[test]
-fn a_preview_download_never_writes_through_a_swapped_partial_file() {
-    use std::os::unix::fs::PermissionsExt;
-    let sb = Sandbox::new();
-    for tool in ["cat", "rm", "ln"] {
-        sb.real_bin(tool);
-    }
-    let curl = sb.write("bin/curl", SWAPPING_CURL);
+"#
+    );
+    let curl = sb.write("bin/curl", &script);
     std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let outside = sb.write("outside.png", "theirs");
+}
+
+fn nord_catalog(sb: &Sandbox) -> String {
     let index = sb.write(
         "mirror/index.json",
         r#"{"themes":[{"name":"nord","repo":"https://example.invalid/n.git","preview":"https://example.invalid/p.png"}]}"#,
     );
-    let url = format!("file://{}", index.display());
+    format!("file://{}", index.display())
+}
+
+#[test]
+fn a_preview_download_never_writes_through_a_swapped_partial_file() {
+    let sb = Sandbox::new();
+    swapping_curl(&sb, r#"ln -s "$HOME/outside.png" "$partial""#);
+    let outside = sb.write("outside.png", "theirs");
+    let url = nord_catalog(&sb);
 
     let run = sb.riso(&["carousel-data", "catalog", "--catalog", &url]);
 
@@ -164,6 +173,20 @@ fn a_preview_download_never_writes_through_a_swapped_partial_file() {
         "the preview is a link"
     );
     assert!(!out(&run).contains("nord.png"), "stdout: {}", out(&run));
+}
+
+#[test]
+fn a_preview_another_download_finished_first_is_kept() {
+    let sb = Sandbox::new();
+    swapping_curl(&sb, r#"printf other > "$partial""#);
+    let url = nord_catalog(&sb);
+
+    let run = sb.riso(&["carousel-data", "catalog", "--catalog", &url]);
+
+    assert!(run.status.success(), "stderr: {}", err(&run));
+    let target = sb.home().join(".cache/riso/previews/nord.png");
+    assert_eq!(std::fs::read_to_string(&target).expect("read"), "other");
+    assert!(out(&run).contains("nord.png"), "stdout: {}", out(&run));
 }
 
 #[test]
