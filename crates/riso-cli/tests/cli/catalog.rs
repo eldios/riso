@@ -52,6 +52,31 @@ fn the_pickers_read_the_catalog_the_option_names() {
 }
 
 #[test]
+fn the_users_curlrc_never_redirects_what_riso_fetches() {
+    let sb = Sandbox::new();
+    sb.real_bin("curl");
+    sb.write(".curlrc", "remote-name-all\n");
+    let index = sb.write(
+        "mirror/index.json",
+        r#"{"themes":[{"name":"mirrored","repo":"https://example.invalid/m.git"}]}"#,
+    );
+    let url = format!("file://{}", index.display());
+    let cwd = sb.home().join("cwd");
+    std::fs::create_dir_all(&cwd).expect("mkdir");
+
+    let run = sb.riso_in(&cwd, &["carousel-data", "catalog", "--catalog", &url]);
+    let check = sb.riso_in(&cwd, &["config", "check", "catalog", "--catalog", &url]);
+
+    assert!(out(&run).contains("mirrored"), "stdout: {}", out(&run));
+    assert!(check.status.success(), "stdout: {}", out(&check));
+    let left: Vec<_> = std::fs::read_dir(&cwd).expect("read_dir").collect();
+    assert!(
+        left.is_empty(),
+        "written to the working directory: {left:?}"
+    );
+}
+
+#[test]
 fn config_check_probes_the_catalog_the_option_names() {
     let sb = Sandbox::new();
     let url = "file:///nonexistent/riso-index.json";

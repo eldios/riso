@@ -138,6 +138,15 @@ impl Sandbox {
         self.command().args(args).output().expect("run riso")
     }
 
+    /// Same run from inside `dir`, for what a command may write there.
+    pub fn riso_in(&self, dir: &std::path::Path, args: &[&str]) -> Output {
+        self.command()
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("run riso")
+    }
+
     /// Same run with one extra environment variable.
     pub fn riso_env(&self, args: &[&str], key: &str, value: &str) -> Output {
         self.command()

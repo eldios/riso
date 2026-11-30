@@ -421,7 +421,13 @@ fn rendered_check(current: &Path) -> Check {
 
 fn catalog_check(catalog_url: &str) -> Check {
     let ok = std::process::Command::new("curl")
-        .args(["-fsI", "--max-time", "10", catalog_url])
+        .args([
+            riso_core::catalog::CURL_NO_CURLRC,
+            "-fsI",
+            "--max-time",
+            "10",
+            catalog_url,
+        ])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);

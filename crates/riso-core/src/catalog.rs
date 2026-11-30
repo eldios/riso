@@ -121,6 +121,11 @@ impl Index {
     }
 }
 
+/// curl's first argument on every call: the user's curlrc is not read, so
+/// an option there such as `remote-name-all` cannot send what riso fetches
+/// elsewhere. curl honours `--disable` only in first position.
+pub const CURL_NO_CURLRC: &str = "--disable";
+
 /// Download a catalog index.
 ///
 /// Fetching goes through curl for the same reason cloning goes through git:
@@ -130,6 +135,7 @@ pub fn fetch_index(exec: &dyn Executor, url: &str) -> Result<Index, CatalogError
     let json = exec.capture(
         "curl",
         &[
+            CURL_NO_CURLRC.to_owned(),
             "--fail".to_owned(),
             "--silent".to_owned(),
             "--show-error".to_owned(),
@@ -1236,7 +1242,7 @@ mod tests {
         let index = fetch_index(&recorder, "https://riso.example/index.json").expect("fetch");
 
         assert_eq!(index.themes.len(), 1);
-        assert!(recorder.calls()[0].contains("curl --fail --silent"));
+        assert!(recorder.calls()[0].starts_with("curl --disable --fail --silent"));
         assert!(recorder.calls()[0].ends_with("https://riso.example/index.json"));
     }
 

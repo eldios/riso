@@ -156,6 +156,7 @@ fn fetch_preview(url: &str, target: &Path) -> Option<PathBuf> {
     let written = file.metadata().ok()?;
     let fetched = std::process::Command::new("curl")
         .args([
+            catalog::CURL_NO_CURLRC,
             "--fail",
             "--silent",
             "--location",
